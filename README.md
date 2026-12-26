@@ -1,0 +1,69 @@
+# Ladera
+
+Un juego de esquí en miniatura para el navegador, pensado para el teléfono. Bajas una montaña sin fin, sigues una pista que serpentea entre banderas, buscas el paso entre hileras de pinos y cercas, y el día pasa del amanecer a la aurora mientras avanzas.
+
+- **La salida:** llegas sentado en un telesilla, sueltas la barra, saltas a la nieve y sigues de largo hacia la bajada. Son unos 2 segundos, y un toque o una tecla se los salta sin contar como truco. Al intentar de nuevo solo se ve el salto (medio segundo). Los metros, los puntos y el tiempo empiezan cuando tocas la nieve. Con amigos, todos llegan de dos en dos durante la cuenta regresiva, en la tele y en cada celular. Con «reducir movimiento» activado no se ve la llegada: empiezas parado en la nieve.
+- **La pista** está hecha de piezas que se entienden de un vistazo: entradas entre dos grupos de pinos, zigzag, embudos, bosquecitos que la parten en dos, hileras a lo largo y caminos por el bosque. Entre una y otra hay nieve libre.
+- **Los muñecos de nieve** no tiran: al atravesarlos revientan, dan puntos y suben la racha.
+- **Rozar** obstáculos sin chocar suma puntos y sube la racha (×2, ×3…). Una hilera cuenta una sola vez.
+- **Un toque** hace un truco. En la nieve es un salto corto que libra troncos y cercas; en el aire de una rampa caben trucos más grandes y se pueden encadenar.
+- **Aterrizar a medio truco** quita la racha y velocidad. Repetir saltos sin pausa casi no da puntos.
+- **Las rampas** te hacen volar por encima de troncos y cercas.
+- **Los barrancos** salen desde los 590 m. Unas flechas naranjas llevan al borde y dos líneas con banderitas marcan dónde caer. Aterrizar dentro da más puntos cuanto más al centro; fuera hay nieve profunda, que frena pero no tira. Con la distancia son más altos y seguidos, y la zona más angosta.
+- **La velocidad** crece durante toda la bajada. Cada truco bien aterrizado da un empujón y deja un poco de velocidad extra.
+- **Con la distancia** hay más curvas, pasos más angostos, un ritmo más apretado y piezas más largas, y aparecen cosas nuevas, de una en una: hielo (400 m), cercas de lado a lado (720 m), bolas de nieve (1080 m) y pisanieves (1500 m).
+- **Pueblitos** cada 500 m, desde los 250, con casas, luces y gente que celebra. También hay público en los arcos, las rampas, los barrancos y la meta.
+- **Letreros** cada 100 m, un arco cada 500 m y una línea dorada donde llegó tu mejor bajada.
+- **Top 5** compartido, con nombres de cuatro letras. Solo se guarda una bajada que supera tu propio récord y entra a la tabla, con una fila por jugador y por nombre. El teléfono recuerda al jugador con un identificador al azar. Si el servidor no responde, el juego sigue igual.
+- **Con amigos** hay dos maneras de jugar: «Cada quien en su celular» y «En la tele».
+- **Cada quien en su celular:** una carrera de 1,000 m entre 2 y 8 personas, en tiempo real. Alguien crea la fiesta y comparte el código de cuatro letras o el enlace (`/#CODIGO`). Todos bajan por la misma pista y se ven con su color y su nombre, pero no chocan entre sí. Una caída cuesta unos 2 segundos. Arriba, una línea muestra cuánto lleva cada quien, y con el botón de la carita se mandan ocho gestos (en computadora, teclas 1 a 8). Si se corta la conexión, sigues bajando y el juego vuelve a entrar solo. Estas carreras no cuentan para el Top 5 ni para tu récord.
+- **En la tele:** una pantalla muestra la carrera y los celulares son los controles, de 1 a 8 personas. Abre la página en la computadora conectada a la tele (o en el navegador de la tele), elige «En la tele» y entren con el QR o el código. Empieza la pantalla (clic, Enter o el OK del control remoto) o el celular de la primera persona. Todos comparten pista y cámara, los pasos son más anchos, y el primero que llega a un muñeco lo revienta para todos. Quien va atrás recibe un poco de ayuda, y quien se queda fuera del cuadro vuelve a la cola del grupo parpadeando. Si un celular se pierde, su esquiador baja solo hasta que regrese. Si se recarga la pantalla, la carrera sigue donde iba. El sonido sale de la pantalla. Conecta por HDMI si puedes: AirPlay y Chromecast agregan un retraso que el juego no puede quitar.
+- **Ajustes** (el engrane del inicio y de la pausa): cámara, control, sonido y nieve que cae. Se recuerdan en cada aparato. Si el aparato va lento, la nieve es lo primero que se reduce.
+- **Cámara:** la clásica o «De lado», más baja y cercana, con las montañas a la vista. De lado y en horizontal, arriba en la pantalla es el lado lejano de la pista: deslizar hacia arriba o a la derecha gira hacia allá, y en computadora se gira con ↑ y ↓.
+- **Cámara en la tele:** se elige aparte y empieza en la clásica. La pista cruza la pantalla de esquina a esquina, así cabe más camino en una tele 16:9, y se ve desde más arriba, así los árboles tapan menos.
+- **Control:** inclinar el teléfono, deslizar el dedo o mantener un lado, y flechas o A/D en computadora. Espacio inicia y hace trucos, P pausa y M silencia.
+
+Está hecho con three.js y TypeScript. Los modelos, la música y los efectos se generan por código. No tiene analíticas y solo se comunica con su propio servidor, para el top 5 y las fiestas. Quien juega solo no abre ninguna conexión en tiempo real. En la tele, cada celular intenta además una conexión directa con la pantalla (WebRTC, sin servidores externos). Si la red no la permite, todo pasa por el servidor.
+
+## Correr
+
+```sh
+npm install
+npm run dev        # http://localhost:5190
+npm test           # simula cientos de bajadas y comprueba que siempre haya paso
+```
+
+Para usar el top 5 y las fiestas en desarrollo, compila una vez y corre también `npx wrangler dev --port 8790`. Vite le pasa las peticiones de `/api`.
+
+El sensor de inclinación solo funciona con HTTPS (o en localhost). Para probarlo en un teléfono, usa el sitio publicado o un túnel HTTPS.
+
+## Publicar
+
+```sh
+npm run build      # genera dist/, un sitio estático
+```
+
+`dist/` funciona en cualquier hosting estático, sin el top 5 ni las fiestas. Con ellos se publica como Worker de Cloudflare (`wrangler.jsonc`). Funciona en la raíz de un dominio o en una subcarpeta. Si lo pones en un `<iframe>`, agrega `allow="accelerometer; gyroscope; autoplay"`.
+
+## Código
+
+| Archivo | Qué hace |
+| --- | --- |
+| `src/sim.ts` | Reglas, física y generación de la pista (sin gráficos) |
+| `src/view.ts` | Escena, cámara y partículas |
+| `src/shaders.ts`, `src/palette.ts` | Luz, nieve, cielo y colores de cada etapa |
+| `src/models.ts`, `src/skier.ts` | Modelos y animación del esquiador |
+| `src/lift.ts` | El telesilla: quién va en cada silla y dónde está en cada momento de la llegada |
+| `src/input.ts`, `src/audio.ts` | Controles y sonido |
+| `src/scores.ts`, `src/board.ts` | Conexión con el top 5 y su interfaz |
+| `src/party.ts` | Conexión con la fiesta: mensajes, reconexión y validación de todo lo que llega |
+| `src/friends.ts` | Los demás esquiadores: movimiento entre mensajes, nombres, gestos y la línea de avance |
+| `src/lobby.ts` | Pantallas de la fiesta: letras, código, sala, resultados y avisos |
+| `src/tv.ts` | La carrera en la pantalla compartida: reglas del grupo, cámara, nombres y avisos a los celulares |
+| `src/pad.ts` | El celular como control |
+| `src/link.ts` | Conexión directa entre celular y pantalla, y medición del retraso |
+| `src/qr.ts` | Código QR hecho en la página |
+| `src/letters.ts` | Selector de cuatro letras |
+| `src/main.ts` | Flujo del juego e interfaz |
+| `worker/` | Servidor del top 5 y de las fiestas |
+| `test/course.ts` | Bots que juegan muchas bajadas. Comprueba que siempre haya paso y que la misma semilla dé la misma pista, y que en una carrera sea seguro levantarse tras una caída. También que en la tele se dibuje la misma pista para todos |

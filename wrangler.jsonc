@@ -1,0 +1,9 @@
+{
+  "name": "ladera",
+  "main": "worker/index.js",
+  "compatibility_date": "2025-10-01",
+  "assets": { "directory": "./dist", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
+  "durable_objects": { "bindings": [{ "name": "SCORES", "class_name": "Scores" }, { "name": "PARTIES", "class_name": "Party" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Scores"] }, { "tag": "v2", "new_sqlite_classes": ["Party"] }],
+  "routes": [{ "pattern": "ladera.pelaez.app", "custom_domain": true }]
+}
