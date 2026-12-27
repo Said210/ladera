@@ -6,8 +6,9 @@ import type { Pose } from './skier';
 import type { Actor, View } from './view';
 import type { Player, Position } from './party';
 
-/** What a skier is up to, as sent to the others. Tricks to the right start at 1, to the left at 7. A Ride with progress 1 goes along a rail. */
+/** What a skier is up to, as sent to the others. Tricks to the right start at 1, to the left at 7. A Ride with progress 1 goes along a rail, and one with ON_BOARD more, or less, is on a snowboard. */
 export const Doing = { Ride: 0, Trick: 1, Crash: 13, Up: 17, Done: 18, Wobble: 19, Air: 20 } as const;
+export const ON_BOARD = 0.25;
 const PACE = 0.1; // seconds between two messages of the same skier
 const PATIENCE = 0.45; // seconds that a skier is carried on without news
 const GONE = 1.5; // and until it disappears
@@ -48,10 +49,15 @@ class Friend {
   /** Best guess of where it is right now, for the line and the places. */
   progress = 0;
   /** Arrived, and its phone says nothing more: it goes to its place by itself. */
+  /** On a snowboard, as far as is known. */
+  isOnBoard = false;
   private isParking = false;
   private wait = 0.18; // seconds behind the news
   private late = 0;
   private lastY = 0;
+
+  /** Seconds that it is shown behind the real one, more or less. */
+  get behind() { return this.wait + 0.1; }
 
   constructor(readonly id: number, readonly name: string, readonly tag: HTMLElement, readonly dot: HTMLElement, x: number) {
     this.pose.x = x;
@@ -62,7 +68,10 @@ class Friend {
    * follows from the way covered and the speed, so they are laid out by that.
    */
   hear(p: Position, now: number) {
+    if (p[5] === Doing.Ride) this.isOnBoard = p[6] === ON_BOARD || p[6] === 1 - ON_BOARD;
     const last = this.samples[this.samples.length - 1];
+    // Before the start it only says what they come on: until then the lift has them.
+    if (!last && !p[0] && !p[4]) return;
     let t = now;
     if (last) {
       const [s0, x0, , , v0] = last.p, [s1, x1, , , v1, doing] = p, v = (v0 + v1) / 2;
@@ -295,7 +304,9 @@ export class Friends {
       const actor = f.actor!, { skier } = actor, { pose } = f;
       const wasDoing = f.doing, wasFlying = !pose.grounded;
       const silence = f.follow(now, dt, this.goal);
-      if (this.isArriving && !f.samples.length) this.view.lift.carry(this.order.indexOf(f.id), pose);
+      // As late as its news are going to be, so that going over to them does not show.
+      if (this.isArriving && !f.samples.length) this.view.lift.carry(this.order.indexOf(f.id), pose, this.view.lift.t - f.behind);
+      skier.isOnBoard = f.isOnBoard;
       const last = f.samples[f.samples.length - 1];
       if (last) f.progress = Math.max(f.isDone ? this.goal : 0, last.p[0] + (last.p[5] === Doing.Ride ? last.p[4] * Math.min(PATIENCE, now - last.t) : 0));
       const isAway = silence > GONE && !f.isDone;
@@ -322,7 +333,7 @@ export class Friends {
       skier.update(dt, pose, 0, this.view.viewDir);
       if (isCrash) continue;
       const { y: ground } = skier.group.position;
-      if (f.samples.length) actor.tracks.update(pose, false);
+      if (f.samples.length) actor.tracks.update(pose, false, f.isOnBoard);
       if (wasFlying && pose.grounded && wasDoing !== Doing.Up) {
         skier.land(false);
         this.view.burst(pose.x, ground, pose.s, 7, 2.2, pose.speed * 0.4);

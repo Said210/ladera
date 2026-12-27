@@ -5,7 +5,7 @@ import { LOOKS } from './models';
 import { isDark } from './friends';
 import type { Input } from './input';
 import { PhoneLink } from './link';
-import { News, type Party, type Race } from './party';
+import { News, ON_SKIS, ON_SNOWBOARD, type Party, type Race } from './party';
 
 const GAP = 28; // ms between two messages through the server, which takes 75 a second
 const DIRECT_GAP = 7;
@@ -30,6 +30,7 @@ export class Pad {
   /** In a race, or watching how it ends. */
   isOn = false;
   hasArrived = false;
+  private hasBoard = false;
   // Goes on from where it was, more or less, if the page is loaded again.
   private taps = Math.floor(Date.now() / 1000) % 900_000;
   private lastTick = 0;
@@ -39,9 +40,11 @@ export class Pad {
   private sentDirect = '';
   private race: Race | null = null;
   private counted = 9;
+  private needsHelp = false;
   private isGoing = false;
   private lostAt = 0;
   private hurt = 0;
+  private fellAt = -1e9;
 
   constructor(private input: Input, private party: Party, private on: PadHooks) {
     this.link = new PhoneLink((data) => party.signal(null, data), (n, v) => this.hear(n, v));
@@ -54,12 +57,23 @@ export class Pad {
     }, 200);
   }
 
+  /** On a snowboard: the screen is what shows it. */
+  set isOnBoard(isOn: boolean) {
+    this.hasBoard = isOn;
+    this.tellGear();
+  }
+
+  private tellGear() {
+    if (this.isOpen && this.party.hasScreen && this.party.isOpen) this.party.signal(null, this.hasBoard ? ON_SNOWBOARD : ON_SKIS);
+  }
+
   private get isOpen() { return this.party.code !== null && this.party.kind === 'tv' && !this.party.isScreen; }
 
   /** After every change in the party. */
   update() {
     if (!this.isOpen) { this.link.close(); return; }
     this.link.want(this.party.hasScreen && this.party.isOpen);
+    this.tellGear(); // again every time: the screen may have been opened just now
     if (this.isOn) this.paint();
   }
 
@@ -82,7 +96,8 @@ export class Pad {
     $('pad-name').textContent = this.party.players.find((p) => p.id === you)?.name ?? '';
     $('pad-place').textContent = '';
     $('pad-way').style.transform = 'scaleX(0)';
-    this.say(race ? 'Mira la tele' : '');
+    this.fellAt = -1e9;
+    this.say(race ? `Mira la tele. ${this.how}` : '');
     if (!race) this.start();
     this.paint();
   }
@@ -103,6 +118,14 @@ export class Pad {
   }
 
   private say(text: string) { if ($('pad-note').textContent !== text) $('pad-note').textContent = text; }
+
+  private get how() { return `${this.input.control === 'tilt' ? 'Inclina' : 'Desliza'} para girar, toca para saltar`; }
+
+  /** A few words for a while. */
+  private hint(text: string, ms: number) {
+    this.say(text);
+    setTimeout(() => { if ($('pad-note').textContent === text) this.say(''); }, ms);
+  }
 
   private start() {
     this.isGoing = true;
@@ -170,11 +193,16 @@ export class Pad {
     if (n === News.Fell) {
       pad.classList.add('hurt');
       this.say('¡Caíste!');
+      const now = performance.now(), isAgain = now - this.fellAt < 14_000;
+      this.fellAt = now;
+      this.needsHelp = isAgain;
       this.on.buzz([70, 40, 110]);
       clearTimeout(this.hurt);
       this.hurt = window.setTimeout(() => this.heal(), 2600); // should the other message be lost
     } else if (n === News.Up) {
       this.heal();
+      if (this.needsHelp) this.hint(this.how, 4000);
+      this.needsHelp = false;
     } else if (n === News.Land) this.on.buzz([Math.round(12 + 26 * Math.min(1, Math.max(0, v)))]);
     else if (n === News.Back) {
       this.heal();

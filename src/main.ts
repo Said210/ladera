@@ -1,16 +1,17 @@
 import './style.css';
 import { Color } from 'three';
-import { Kind, STEP, isLine, Sim, TRICKS, Trick, centerSlope, centerX, cruiseSpeed, groundY, setCourse, type Ent } from './sim';
+import { Kind, PRACTICE, STEP, isLine, Sim, TRICKS, Trick, centerSlope, centerX, cruiseSpeed, groundY, setCourse, type Ent } from './sim';
 import { View } from './view';
 import { PALETTES } from './palette';
 import { Input, hasTouch, tiltPossible, type Control } from './input';
 import { Sound } from './audio';
 import { Board } from './board';
 import { LOOKS } from './models';
-import { Doing, Friends, parking, startX } from './friends';
+import { Doing, Friends, ON_BOARD, parking, startX } from './friends';
 import { Lobby, showTime } from './lobby';
 import type { Position, Race } from './party';
-import { AGAIN, ENOUGH, FIRST, READY, TOGETHER, TUNE } from './lift';
+import { AGAIN, ENOUGH, FIRST, TOGETHER, TUNE } from './lift';
+import { Guide } from './guide';
 import { Tv } from './tv';
 import { Pad } from './pad';
 
@@ -21,6 +22,10 @@ const TUMBLE_TIME = 1.15, RISE_TIME = 0.6;
 
 /** Seconds from a tap that cuts the arrival short until the skier is where the run says. */
 const HURRY = 0.26;
+/** Runs that end before this many metres, and how many in a row before the way is shown, and for how far. */
+const SHORT = 220, SHORT_RUNS = 2, SHOWN_FOR = 260;
+/** In a race: two falls within this long, and how long the way is shown then. */
+const FALLS_APART = 14, HELP_TIME = 12;
 
 /** lift is the arrival on a chair before a run. party, count, rise and done only happen with friends, tv on a shared screen and pad on the phones around it. */
 type State = 'home' | 'lift' | 'run' | 'paused' | 'crash' | 'over' | 'broken' | 'party' | 'count' | 'rise' | 'done' | 'tv' | 'pad';
@@ -72,6 +77,17 @@ function run(view: View) {
   /** How far the skier still is from where the run has it, after cutting the arrival short. */
   let loose: { x: number; s: number; alt: number; sit: number; face: number; t: number } | null = null;
   const fall = { x: 0, s: 0, code: 0 };
+
+  // Learning to play
+  const guide = new Guide();
+  /** Has been down before, so there is no need to begin with the easy trees. */
+  let isExpert = store.get('practised') === '1' || best >= 300 || farthest >= 300;
+  let wantsPractice = false;
+  let shortRuns = 0;
+  let isHelped = false; // the way is shown in this run
+  let helpUntil = 0, fellAt = -1e9; // the same in a race, in seconds of this page
+  let isFirstRace = !isExpert && store.get('raced') !== '1';
+  let hasJumped = false;
 
   const setState = (next: State) => {
     state = next;
@@ -138,7 +154,7 @@ function run(view: View) {
     for (const b of document.querySelectorAll<HTMLButtonElement>('[data-control]')) {
       b.setAttribute('aria-pressed', String(b.dataset.control === wanted));
     }
-    $('how').textContent = !hasTouch() ? `${view.steerSlant ? '↑ ↓' : '← →'} para girar, espacio para trucos`
+    $('how').textContent = !hasTouch() ? '← → para girar, espacio para trucos'
       : wanted === 'tilt' ? 'Inclina para girar, toca para hacer trucos' : 'Desliza para girar, toca para hacer trucos';
   };
   const setControl = (next: Control, save = true) => {
@@ -148,18 +164,14 @@ function run(view: View) {
     showControl();
   };
 
-  // A shared screen has its own choice: what suits a phone does not suit a group on a TV.
-  const cameraKey = () => (tv.isOn ? 'camera-tv' : 'camera');
-  let isSideOn = store.get('camera') === 'lado';
-  /** Takes effect at once, also behind the panel while paused. */
-  const showCamera = () => {
-    view.setSideOn(isSideOn);
-    input.slant = view.steerSlant;
-    puck.style.setProperty('--turn', `${-Math.atan(input.slant)}rad`);
-    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-camera]')) {
-      b.setAttribute('aria-pressed', String((b.dataset.camera === 'lado') === isSideOn));
+  /** What to go down on. The other screens of a party get to know it too. */
+  let isOnBoard = store.get('gear') === 'board';
+  const showGear = () => {
+    view.isOnBoard = isOnBoard;
+    pad.isOnBoard = isOnBoard;
+    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-gear]')) {
+      b.setAttribute('aria-pressed', String((b.dataset.gear === 'board') === isOnBoard));
     }
-    showControl();
   };
 
   let isSnowing = store.get('snow') !== '0';
@@ -173,8 +185,6 @@ function run(view: View) {
   const openSettings = (open: boolean) => {
     if (open && state !== 'home' && state !== 'paused' && state !== 'party') return;
     document.body.classList.toggle('settings', open);
-    // The start screen gives way to the view of a run, to see what each camera does.
-    if ((state === 'home' || state === 'party') && !tv.isOn) view.setShot(open ? 'run' : friends.isOn ? 'over' : 'home');
   };
   const isInSettings = () => document.body.classList.contains('settings');
 
@@ -275,7 +285,7 @@ function run(view: View) {
     },
   });
 
-  const pose = { x: 0, s: 0, alt: 0, heading: 0, turnRate: 0, speed: 0, vy: 0, grounded: true, steer: 0, prep: 0, wobble: 0, trick: Trick.None as Trick, trickP: 0, trickDir: 1, grind: false, sit: 0, face: 0, tip: 0 };
+  const pose = { x: 0, s: 0, alt: 0, heading: 0, turnRate: 0, speed: 0, vy: 0, grounded: true, steer: 0, prep: 0, wobble: 0, trick: Trick.None as Trick, trickP: 0, trickDir: 1, grind: false, sit: 0, face: 0, tip: 0, size: 1 };
 
   function crash(e: Ent) {
     view.bigAir = false;
@@ -292,6 +302,11 @@ function run(view: View) {
     view.setShot('crash');
     sound.crash();
     if (!view.reducedMotion) navigator.vibrate?.(45);
+    if (race) {
+      const now = performance.now() / 1000;
+      if (now - fellAt < FALLS_APART) helpUntil = now + HELP_TIME;
+      fellAt = now;
+    }
     setState('crash');
   }
 
@@ -304,6 +319,7 @@ function run(view: View) {
   function finish() {
     const score = sim.score, metres = Math.floor(sim.s), previous = best;
     const beaten = score > best;
+    shortRuns = sim.s < SHORT ? shortRuns + 1 : 0;
     const record = beaten && score >= 100; // the first few tumbles are not a feat
     if (beaten) {
       best = score;
@@ -338,10 +354,12 @@ function run(view: View) {
     isPastBest = farthest < 60;
     const seed = (Math.random() * 2 ** 31) | 0;
     setCourse(seed);
+    view.lift.begin(FIRST, [0]); // whoever is about to play waits on a chair
     view.reset();
+    sim.isPractice = wantsPractice || !isExpert;
     sim.reset(seed);
     loose = null;
-    view.lift.begin(FIRST, [0]); // whoever is about to play waits on a chair
+    hasJumped = false;
   };
 
   /** Called straight from a tap so iOS accepts the permission request. */
@@ -371,6 +389,8 @@ function run(view: View) {
     if (input.control === 'tilt') wanted = 'tilt';
     showControl();
     if (fresh) newCourse();
+    isHelped = shortRuns >= SHORT_RUNS;
+    if (isHelped) shortRuns = 0;
     input.begin();
     board.beginRun();
     shownStage = 0;
@@ -508,7 +528,6 @@ function run(view: View) {
       tv.open(code);
       sound.lead(true);
       sound.start();
-      isSideOn = store.get(cameraKey()) === 'lado';
       resize();
       view.setShot('home', true);
       void keepAwake();
@@ -526,7 +545,6 @@ function run(view: View) {
     pad(info) {
       document.body.classList.remove('settings', 'leaving');
       document.body.classList.add('racing');
-      input.slant = 0;
       input.release();
       setState('pad');
       pad.begin(info);
@@ -540,7 +558,7 @@ function run(view: View) {
     },
     steer: (id, steer, taps) => tv.steer(id, steer, taps),
     tell: (n, v) => pad.hear(n, v),
-    signal(id, data) { id === null ? pad.link.hear(data) : tv.link.hear(id, data); },
+    signal(id, data) { id === null ? pad.link.hear(data) : tv.hear(id, data); },
     say: (id, emote) => tv.say(id, emote),
     rejoined() { if (race && state === 'done' && !race.isConfirmed) lobby.party.finish(); },
     stop() {
@@ -550,7 +568,6 @@ function run(view: View) {
         input.release();
         document.body.classList.remove('racing', 'leaving');
         toastEl.classList.remove('on');
-        showCamera();
         setState('party');
         if (!tv.isOn) letSleep();
         return;
@@ -581,7 +598,6 @@ function run(view: View) {
       if (tv.isOn) {
         tv.close();
         sound.lead(false);
-        isSideOn = store.get(cameraKey()) === 'lado';
         view.easeSnow(0);
         view.setThin(false);
         resize();
@@ -616,14 +632,17 @@ function run(view: View) {
     view.setGoal(info.length);
     view.setBest(0);
     setCourse(info.seed);
-    view.reset();
+    view.lift.begin(TOGETHER, race.isArriving ? info.racers.map(({ id }) => startX(info.racers, id)) : []);
+    view.reset(); // no trees where they come down
+    sim.isPractice = false;
     sim.reset(info.seed);
+    helpUntil = 0;
+    fellAt = -1e9;
     view.skier.wear(LOOKS[you]);
     friends.begin(info.racers, you, info.length);
     if (from && from.s > 1) sim.skipTo(Math.min(from.s, info.length + 1));
     else sim.x = sim.px = startX(info.racers, you);
     loose = null;
-    view.lift.begin(TOGETHER, race.isArriving ? info.racers.map(({ id }) => startX(info.racers, id)) : []);
     friends.isArriving = race.isArriving;
     if (race.isArriving) sound.lift();
     acc = 0;
@@ -643,6 +662,8 @@ function run(view: View) {
     friends.resize();
     void keepAwake();
     if (from?.finished) arrive();
+    // Before moving, for the others to see right away what this one comes on.
+    if (!from) lobby.party.move([0, rounded(sim.x), 0, 0, 0, Doing.Ride, isOnBoard ? ON_BOARD : 0]);
   }
 
   /** Over the line: brakes and waits for the rest. */
@@ -673,11 +694,10 @@ function run(view: View) {
 
   /** Up again after a crash, sliding over to where nothing is in the way. */
   function rise() {
-    if (!race) return;
     const { x, z } = view.skier.group.position;
     fall.x = x;
     fall.s = z;
-    sim.recover(clamp(z, sim.s, Math.min(sim.s + 8, race.info.length - 2)));
+    sim.recover(clamp(z, sim.s, Math.min(sim.s + 8, race ? race.info.length - 2 : Infinity)));
     view.hit = null;
     view.skier.reset();
     view.setShot('run');
@@ -692,13 +712,13 @@ function run(view: View) {
     // Even steps, whatever the frame rate. Standing still at the finish needs little.
     const every = state === 'done' && sim.speed < 0.5 ? 900 : 100;
     race.nextMove = now - race.nextMove > every ? now + every : race.nextMove + every;
-    let doing: number = Doing.Ride, progress = 0;
+    let doing: number = Doing.Ride, progress = isOnBoard ? ON_BOARD : 0;
     if (state === 'crash') { doing = fall.code; progress = Math.min(1, stateTime / TUMBLE_TIME); }
     else if (state === 'rise') { doing = Doing.Up; progress = Math.min(1, stateTime / RISE_TIME); }
     else if (pose.trick >= 0) { doing = Doing.Trick + pose.trick + (pose.trickDir < 0 ? 6 : 0); progress = Math.min(1, pose.trickP); }
     else if (!pose.grounded) doing = Doing.Air;
     else if (state === 'done') doing = Doing.Done;
-    else if (pose.grind) progress = 1; // riding, but on a rail
+    else if (pose.grind) progress = isOnBoard ? 1 - ON_BOARD : 1; // riding, but on a rail
     else if (pose.wobble > 0) { doing = Doing.Wobble; progress = pose.wobble; }
     const p: Position = [
       rounded(clamp(pose.s, 0, 1499)), rounded(pose.x), rounded(clamp(pose.alt, -99, 99)), rounded(pose.heading, 1000),
@@ -737,7 +757,7 @@ function run(view: View) {
     const show = x >= 0 && (state === 'run' || (state === 'lift' && !race));
     puck.style.opacity = show ? '1' : '0';
     if (!show) return;
-    puck.style.transform = `translate(${x}px, ${y}px) rotate(var(--turn))`;
+    puck.style.transform = `translate(${x}px, ${y}px)`;
     knob.style.transform = `translateX(${steer * 32}px)`;
   };
 
@@ -746,6 +766,7 @@ function run(view: View) {
     if (state === 'lift') { touchDown(true); return; } // and that is all this tap does
     if (state !== 'run') return;
     sim.tap(input.steer);
+    if (sim.s > PRACTICE.jump) hasJumped = true;
     if (!knowsTricks) { knowsTricks = true; store.set('tricks', '1'); }
   };
   input.onTap = doTrick;
@@ -765,7 +786,7 @@ function run(view: View) {
   });
   // Impatient players can skip the tumble.
   const skipTumble = () => {
-    if (race || state !== 'crash' || stateTime < SKIP_AFTER) return;
+    if (race || state !== 'crash' || stateTime < SKIP_AFTER || sim.isPractising) return;
     const deserved = board.qualifies(sim.score, best); // do not throw away a place in the top 5
     finish();
     if (!deserved) start();
@@ -787,11 +808,18 @@ function run(view: View) {
   $('quit').addEventListener('click', () => lobby.leave());
   $('gear').addEventListener('click', () => openSettings(true));
   $('settings-close').addEventListener('click', () => openSettings(false));
-  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-camera]')) {
+  $('practise').addEventListener('click', () => {
+    openSettings(false);
+    wantsPractice = true;
+    newCourse();
+    start();
+  });
+  for (const b of document.querySelectorAll<HTMLButtonElement>('[data-gear]')) {
     b.addEventListener('click', () => {
-      isSideOn = b.dataset.camera === 'lado';
-      store.set(cameraKey(), isSideOn ? 'lado' : 'clasica');
-      showCamera();
+      isOnBoard = b.dataset.gear === 'board';
+      store.set('gear', isOnBoard ? 'board' : 'skis');
+      showGear();
+      b.blur(); // Space is for starting
     });
   }
   for (const b of document.querySelectorAll<HTMLButtonElement>('[data-snow]')) {
@@ -859,9 +887,7 @@ function run(view: View) {
       touchDown(true);
       return;
     }
-    // Seen from the side, up and down steer.
-    const isUp = !input.slant && (e.code === 'ArrowUp' || e.code === 'KeyW');
-    if (state === 'run' && (e.code === 'Space' || isUp)) {
+    if (state === 'run' && ['Space', 'ArrowUp', 'KeyW'].includes(e.code)) {
       e.preventDefault();
       doTrick();
     } else if (e.code === 'KeyM') $('mute').click();
@@ -908,7 +934,6 @@ function run(view: View) {
     // A TV gets about as many pixels as Full HD has, and fewer if it is slow.
     const most = tv.isOn ? Math.sqrt((2.2e6 * [1, 0.62, 0.62, 0.42, 0.42, 0.28][detail]) / (w * h)) : Infinity;
     view.resize(w, h, Math.min(ratio, most));
-    showCamera(); // turning the phone may change what is up
     friends.resize();
     tv.resize();
   };
@@ -952,6 +977,35 @@ function run(view: View) {
       // Panels keep a light background in every palette, tinted by the snow.
       root.setProperty('--snow', `#${tint.copy(view.palette.snowLit).lerp(white, 0.7).getHexString()}f2`);
       themeColor.content = `#${view.palette.skyTop.getHexString()}`;
+    }
+  };
+
+  /** Shows what to do next to whoever is learning, or has just fallen twice in a row. */
+  const teach = (dt: number) => {
+    const isGoing = state === 'run' || state === 'rise';
+    const turn = `${input.control === 'tilt' ? 'Inclina' : hasTouch() ? 'Desliza' : 'Usa las teclas'} para girar`;
+    const jump = hasTouch() ? 'Toca para saltar' : 'Espacio para saltar';
+    guide.by = input.control === 'tilt' ? 'tilt' : hasTouch() ? 'touch' : 'keys';
+    const isShown = isGoing && (race ? performance.now() / 1000 < helpUntil : isHelped && sim.s < SHOWN_FOR && !sim.isPractising);
+    view.way = isShown || (isGoing && sim.isPractising && sim.s < PRACTICE.jump) ? (s) => sim.safeX(s) : null;
+    if (isShown) guide.show('turn', 'Sigue las flechas', dt);
+    else if (race) {
+      if (isFirstRace && (state === 'count' || (isGoing && sim.time < 2.5))) guide.show('turn', turn, dt);
+      else if (isFirstRace && isGoing && sim.time < 5) guide.show('jump', jump, dt);
+      else guide.hide();
+      if (isFirstRace && sim.time > 5) { isFirstRace = false; store.set('raced', '1'); }
+    } else if (sim.isPractising && (isGoing || state === 'lift' || state === 'crash')) {
+      if (sim.s < PRACTICE.jump) guide.show('turn', turn, dt);
+      else if (!hasJumped) guide.show('jump', jump, dt);
+      else guide.hide();
+    } else guide.hide();
+    if (state === 'run' && sim.isPractice && !sim.isPractising) {
+      sim.isPractice = wantsPractice = false;
+      isExpert = true;
+      store.set('practised', '1');
+      view.cheer(1);
+      sound.near(4);
+      pop('¡Listo, a bajar!', true);
     }
   };
 
@@ -1008,7 +1062,7 @@ function run(view: View) {
         pop('¡Más lejos que nunca!', true);
       }
       // One hint, on the first run only, once the player has settled in.
-      if (!knowsTricks && sim.time > 3.6 && !toastEl.classList.contains('on')) {
+      if (!knowsTricks && !sim.isPractice && !guide.isOn && sim.time > 3.6 && !toastEl.classList.contains('on')) {
         knowsTricks = true;
         store.set('tricks', '1');
         toast(hasTouch() ? 'Toca la pantalla para hacer un truco' : 'Espacio para hacer un truco');
@@ -1026,7 +1080,7 @@ function run(view: View) {
       dt = 0;
     } else if (state === 'crash') {
       if (!view.reducedMotion && stateTime < 0.32) dt = real * 0.28;
-      if (stateTime > TUMBLE_TIME) race ? rise() : finish();
+      if (stateTime > TUMBLE_TIME) race || sim.isPractising ? rise() : finish();
     } else if (state === 'count' && race) {
       const left = (race.info.startsAt - Date.now()) / 1000, count = Math.ceil(left);
       if (count < race.counted) {
@@ -1038,14 +1092,17 @@ function run(view: View) {
           showCount(text, isGo);
         } else $('count').textContent = '';
       }
-      view.lift.t = view.lift.length + READY - left;
-      if (left < 2) view.setShot('run');
+      view.lift.t = view.lift.touch - left;
+      if (left < 1.1) view.setShot('run');
       if (left <= 0) {
-        view.lift.isHeld = false;
+        // The run goes on from the very moment and speed at which they cross the line.
+        if (race.isArriving && isInAir) land(sim.x, 0);
+        view.lift.isHeld = isInAir = false;
+        acc = Math.min(0.1, -left);
         input.begin(true);
         setState('run');
       }
-    } else if (state === 'rise' && race) {
+    } else if (state === 'rise') {
       input.update(real);
       view.fade.value = Math.sin(now * 0.03) > 0 ? 0.6 : 0;
       if (stateTime > RISE_TIME) setState('run');
@@ -1079,6 +1136,7 @@ function run(view: View) {
       pose.trickDir = sim.trickDir;
       pose.grind = sim.riding !== null;
       pose.sit = pose.face = pose.tip = 0;
+      pose.size = 1;
     }
     if (loose) {
       const t = Math.min(1, (loose.t += dt) / HURRY), left = (1 - t) * (1 - t);
@@ -1105,6 +1163,7 @@ function run(view: View) {
       pose.heading = sim.heading * ease;
       pose.speed = 3 + 4 * ease;
     }
+    teach(real);
     if (friends.isOn) {
       friends.update(dt, pose);
       tellFriends(now);
@@ -1129,6 +1188,7 @@ function run(view: View) {
   showBest();
   showMute();
   showSnow();
+  showGear();
   lobby.readLink();
   if (import.meta.env.DEV) {
     (window as any).__ladera = { tv, pad, friends, lobby, sim, view, input, sound, cruiseSpeed, centerX, centerSlope, get state() { return state; }, get wanted() { return wanted; } };

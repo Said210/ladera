@@ -3,7 +3,7 @@ import {
   type ShaderMaterial,
 } from 'three';
 import { SLOPE, Trick, groundY, lipY } from './sim';
-import { Builder, LOOKS, arm, head, leg, ski, torso, type Look } from './models';
+import { Builder, LOOKS, STANCE, arm, head, leg, ski, snowboard, torso, type Look } from './models';
 
 const PITCH = Math.atan(SLOPE);
 const NODES = 10;
@@ -30,15 +30,22 @@ export interface Pose {
   sit?: number;
   face?: number;
   tip?: number;
+  /** Smaller than life while it is still far away on the lift. 1 when missing. */
+  size?: number;
 }
 
 /** The parts whose colours change, made once for each look. */
 const wardrobe = new Map<Look, BufferGeometry[]>();
 const clothes = (look: Look) => {
   let set = wardrobe.get(look);
-  if (!set) wardrobe.set(look, (set = [torso(look), head(look), arm(-1, look), arm(1, look), ski(look)]));
+  if (!set) wardrobe.set(look, (set = [torso(look), head(look), arm(-1, look), arm(1, look), ski(look), snowboard(look), arm(-1, look, false), arm(1, look, false)]));
   return set;
 };
+
+/** The same parts, by their place in the wardrobe, for somebody on a board: no poles, and one plank instead of two. */
+const ON_BOARD: Record<number, number> = { 2: 6, 3: 7, 4: 5 };
+/** On a board the body looks across the way it goes, on the side of whoever is watching. */
+const SIDEWAYS = 1.18;
 
 /** Loose piece after a crash. */
 interface Debris { obj: Group; v: Vector3; spin: Vector3; rest: boolean }
@@ -91,6 +98,8 @@ export class Skier {
   private yaw = 0;
   private sit = 0;
   onThud: ((strength: number) => void) | null = null;
+  /** Drawn bigger on a shared screen. */
+  scale = SCALE;
 
   // Scarf: a verlet rope kept relative to the skier, so high speeds stay stable.
   private rope = new Float32Array(NODES * 3);
@@ -101,9 +110,13 @@ export class Skier {
   private scarfCol: BufferAttribute;
   /** Meshes with their place in the wardrobe. */
   private dressed: { mesh: Mesh; part: number }[] = [];
+  private look: Look;
+  private hasBoard = false;
+  private facing = 1; // 1: left foot in front, -1: the right one
   private lastX = 0;
 
   constructor(private scene: Group, material: ShaderMaterial, shadow: ShaderMaterial, look = LOOKS[0]) {
+    this.look = look;
     const put = (parent: Group, geo: BufferGeometry) => {
       const mesh = new Mesh(geo, material);
       mesh.frustumCulled = false;
@@ -182,8 +195,8 @@ export class Skier {
 
   /** Changes the colours. */
   wear(look: Look) {
-    const set = clothes(look);
-    for (const { mesh, part } of this.dressed) mesh.geometry = set[part];
+    this.look = look;
+    this.dress();
     const c = new Color();
     for (let i = 0; i < NODES * 2; i++) {
       const row = i >> 1, stripe = row === NODES - 2 || row === NODES - 4;
@@ -193,12 +206,27 @@ export class Skier {
     this.scarfCol.needsUpdate = true;
   }
 
+  /** On one board or on two skis. It only looks different: everybody goes down the same way. */
+  get isOnBoard() { return this.hasBoard; }
+  set isOnBoard(isOn: boolean) {
+    if (isOn === this.hasBoard) return;
+    this.hasBoard = isOn;
+    this.dress();
+    if (this.crashT < 0) this.reset();
+  }
+
+  private dress() {
+    const set = clothes(this.look);
+    for (const { mesh, part } of this.dressed) mesh.geometry = set[(this.hasBoard && ON_BOARD[part]) || part];
+    this.skis[1].visible = !this.hasBoard;
+  }
+
   reset() {
     for (const d of this.debris) this.frame.add(d.obj);
     this.debris.length = 0;
     this.skis.forEach((s, i) => {
-      s.position.set(i ? 0.17 : -0.17, 0, 0);
-      s.rotation.set(0, 0, 0);
+      s.position.set(this.hasBoard ? 0 : i ? 0.17 : -0.17, 0, 0);
+      s.rotation.set(0, 0, 0, this.hasBoard ? 'YXZ' : 'XYZ');
       s.scale.setScalar(1);
     });
     this.crashT = -1;
@@ -206,6 +234,7 @@ export class Skier {
     this.lean = this.air = this.squash = this.hold = this.grind = 0;
     this.pose = Trick.None;
     this.pivot.rotation.set(0, 0, 0);
+    this.frame.rotation.y = 0;
     this.stars.visible = false;
     this.group.rotation.set(PITCH, 0, 0);
     for (let i = 0; i < NODES; i++) {
@@ -224,6 +253,7 @@ export class Skier {
     else this.vel.set(away * 5.4, 4.6, 2.2);
     // The skis let go and fly on their own.
     this.skis.forEach((s, i) => {
+      if (this.hasBoard && i) return;
       this.scene.attach(s);
       this.debris.push({
         obj: s,
@@ -245,6 +275,7 @@ export class Skier {
   private updateRide(dt: number, p: Pose, viewDir: Vector3) {
     const g = this.group;
     g.position.set(p.x, groundY(p.x, p.s) + p.alt, p.s);
+    g.scale.setScalar(this.scale * (p.size ?? 1));
 
     const sit = p.sit ?? 0;
     const flying = p.grounded || sit > 0.6 ? 0 : 1;
@@ -286,12 +317,44 @@ export class Skier {
       this.skis[i].position.set(s * (0.17 + spread * 0.05), this.air * 0.06, inside * 0.3);
       this.skis[i].rotation.set(-spread * 0.22, s * -0.02 - s * spread * 0.16, 0);
     }
-    if (p.grind && this.grind < 0.05) this.grindDir = p.trickDir;
+    // On a board it is always the same way round: facing where the rail goes.
+    if (p.grind && this.grind < 0.05) this.grindDir = this.hasBoard ? -this.facing : p.trickDir;
     this.grind = damp(this.grind, p.grind ? 1 : 0, p.grind ? 13 : 10, dt);
     if (this.grind > 0.01) this.balance(this.grind, p, slope);
     this.perform(dt, p, hipY);
     if (p.wobble > 0) this.stagger(p.wobble);
     if (sit > 0) this.seat(sit, p, viewDir);
+    if (this.hasBoard) {
+      if (!p.grind) this.facing = Math.sign(viewDir.x) || 1;
+      this.stand(sit, p);
+    }
+  }
+
+  /**
+   * Whatever the pose, turned to stand sideways on a board. The poses are made for two skis:
+   * the board goes where the middle of both would be, and the feet stay on it. sit: 1 on the
+   * lift, where it hangs from the front foot and the other one is free.
+   */
+  private stand(sit: number, p: Pose) {
+    const on = 1 - sit, [a, b] = this.skis, lerp = (from: number, to: number) => from + (to - from) * on, { facing } = this;
+    const twist = facing * SIDEWAYS * on, bend = this.hips.position.y - 0.84, front = facing > 0 ? a : b;
+    this.frame.rotation.y = twist;
+    a.position.set(lerp(front.position.x, 0), lerp(a.position.y, (a.position.y + b.position.y) / 2), lerp(a.position.z, (a.position.z + b.position.z) / 2));
+    a.rotation.set(lerp(a.rotation.x, (a.rotation.x + b.rotation.x) / 2), lerp(a.rotation.y, -twist), 0);
+    for (let i = 0; i < 2; i++) {
+      const l = this.legs[i], s = i ? 1 : -1;
+      // The body is not quite square to the board, so neither are the feet to the body.
+      l.position.x = lerp(l.position.x, a.position.x + s * STANCE * Math.abs(Math.sin(twist)));
+      l.position.z = lerp(l.position.z, a.position.z - s * facing * STANCE * Math.cos(twist) + 0.02);
+      l.rotation.y = lerp(l.rotation.y, 0);
+      l.rotation.z = lerp(l.rotation.z, s * 0.16);
+      this.arms[i].rotation.z += s * (0.34 - bend * 0.5) * on * (1 - this.hold);
+    }
+    // Shoulders half way round and eyes on the way down.
+    const watch = 1 - 0.7 * this.hold;
+    this.torso.rotation.y -= 0.42 * twist * watch;
+    this.head.rotation.y -= 0.5 * twist * watch;
+    this.torso.rotation.z += 0.1 * p.heading * on;
   }
 
   /** Across a rail: skis over it, knees bent, arms out, and the eyes on where it ends. */
@@ -448,6 +511,7 @@ export class Skier {
     this.crashT += dt;
     const g = this.group;
     this.settle(dt);
+    this.frame.rotation.y = damp(this.frame.rotation.y, 0, 7, dt);
     this.vel.y -= 17 * dt;
     this.base.addScaledVector(this.vel, dt);
     const floor = groundY(this.base.x, this.base.z);

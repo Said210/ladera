@@ -5,12 +5,12 @@
 import { LOOKS } from './models';
 import { Kind, STEP, isLine, Sim, TRICKS, Trick, centerX, groundY, type Ent, type EventName } from './sim';
 import type { Sound } from './audio';
-import type { Pose } from './skier';
-import { ENOUGH, READY, TOGETHER } from './lift';
+import { SCALE, type Pose } from './skier';
+import { ENOUGH, TOGETHER } from './lift';
 import type { Actor, Frame, View } from './view';
 import { ScreenLink } from './link';
 import { drawEmote, isDark, parking, startX } from './friends';
-import { News, keepScreenRace, type Player, type Race, type Row, type ScreenRace } from './party';
+import { News, ON_SKIS, ON_SNOWBOARD, keepScreenRace, type Player, type Race, type Row, type ScreenRace } from './party';
 
 /** Whoever is this far behind the first one drops out of the picture. */
 export const TAIL = 34;
@@ -90,6 +90,8 @@ export class Tv {
   isPaused = false;
   private racers = new Map<number, Racer>();
   private actors = new Map<number, Actor>();
+  /** Those who said that they go down on a snowboard. */
+  private boards = new Set<number>();
   private scout: Sim;
   private race: Race | null = null;
   private code = '';
@@ -182,10 +184,20 @@ export class Tv {
 
   isIn(id: number) { return this.racers.has(id); }
 
+  /** What a phone says to this screen alone. */
+  hear(id: number, data: string) {
+    if (data !== ON_SKIS && data !== ON_SNOWBOARD) { this.link.hear(id, data); return; }
+    if (id < 0 || id >= LOOKS.length) return;
+    data === ON_SNOWBOARD ? this.boards.add(id) : this.boards.delete(id);
+    const r = this.racers.get(id);
+    if (r) r.actor.skier.isOnBoard = this.boards.has(id);
+  }
+
   private add(id: number, name: string) {
     let actor = this.actors.get(id);
     if (!actor) this.actors.set(id, (actor = this.view.addActor(id)));
     actor.skier.reset();
+    actor.skier.isOnBoard = this.boards.has(id);
     actor.tracks.clear();
     actor.fade.value = 0;
     actor.group.visible = true;
@@ -220,7 +232,7 @@ export class Tv {
     r.sim.lag = 0;
     r.actor.skier.reset();
     r.actor.tracks.clear();
-    r.actor.skier.group.scale.setScalar(1.16);
+    r.actor.skier.scale = SCALE;
     r.actor.fade.value = 0;
     const { x, s } = this.spot(r);
     Object.assign(r.pose, { x, s, alt: 0, heading: -0.7, speed: 0, turnRate: 0, vy: 0, wobble: 0, trick: Trick.None, grounded: true, prep: 0 });
@@ -247,9 +259,9 @@ export class Tv {
     this.view.setBest(0);
     this.scout.goal = race.length;
     this.scout.reset(race.seed);
-    this.view.reset();
     this.isArriving = !from && !this.view.reducedMotion && this.goAt - Date.now() > ENOUGH * 1000;
     this.view.lift.begin(TOGETHER, this.isArriving ? race.racers.map(({ id }) => startX(race.racers, id)) : []);
+    this.view.reset(); // no trees where they come down
     if (this.isArriving) this.sound.lift();
     this.view.setFrame(this.frame, this.isArriving);
     for (const id of [...this.racers.keys()]) if (!race.racers.some((p) => p.id === id)) this.remove(id);
@@ -310,7 +322,7 @@ export class Tv {
     if (this.phase === 'count') {
       if (isPaused) this.leftAtPause = this.goAt - Date.now();
       // Whoever was still on a chair gets the time that was left.
-      else this.goAt = Math.max(this.goAt, Date.now() + Math.max(1200, this.isArriving && !this.view.lift.isOver ? this.leftAtPause : 0));
+      else this.goAt = Math.max(this.goAt, Date.now() + Math.max(1200, this.isArriving ? this.leftAtPause : 0));
     }
     for (const r of this.racers.values()) {
       this.tell(r, News.Pause, isPaused ? 1 : 0);
@@ -563,11 +575,20 @@ export class Tv {
       if (left > -1 && count <= 3) this.on.count(count <= 0 ? '¡Ya!' : String(count), count <= 0);
     }
     const { lift } = this.view;
-    lift.t = lift.length + READY - left;
+    lift.t = lift.touch - left;
     if (left > 0) return;
     this.phase = 'race';
     this.isArriving = lift.isHeld = false;
-    for (const r of this.racers.values()) if (r.doing === 'wait') r.go('run');
+    this.acc = Math.min(0.1, -left);
+    for (const r of this.racers.values()) {
+      if (r.doing !== 'wait') continue;
+      r.go('run');
+      if (r.pose.grounded) continue;
+      // Those of the first chair touch the snow at this very moment.
+      r.actor.skier.land();
+      this.view.burst(r.sim.x, groundY(r.sim.x, 0), 0, 16, 3);
+      this.cue('land', 150, () => this.sound.land());
+    }
   }
 
   /** Moving over to one's place in the waiting room, or to the start. */
@@ -584,7 +605,7 @@ export class Tv {
 
   private pose(dt: number, now: number) {
     const { view } = this, k = this.acc / STEP;
-    const size = 1.16 * (1 + 0.42 * clamp((view.frameHeight - 24) / 24, 0, 1));
+    const size = SCALE * (1 + 0.42 * clamp((view.frameHeight - 24) / 24, 0, 1));
     for (const r of this.racers.values()) {
       const { sim, pose, actor } = r, { skier } = actor;
       const wasGrounded = pose.grounded;
@@ -629,10 +650,10 @@ export class Tv {
       }
       const isBlinking = r.doing === 'rise' || (r.doing === 'run' && sim.shield > 0 && !r.isAway);
       actor.fade.value = r.isAway ? 0.45 : isBlinking && Math.sin(now * 0.03) > 0 ? 0.6 : 0;
-      skier.group.scale.setScalar(size);
+      skier.scale = size;
       skier.update(dt, pose, this.phase === 'room' ? 0.55 : 0, view.viewDir);
       if (dt === 0 || r.doing === 'crash' || this.phase === 'room' || this.phase === 'count') continue;
-      actor.tracks.update(pose, sim.inPowder);
+      actor.tracks.update(pose, sim.inPowder, skier.isOnBoard);
       const { y } = skier.group.position;
       if (pose.grind && sim.riding) { view.scrape(pose, y, sim.riding.kind === Kind.Rail, dt); continue; }
       if (!wasGrounded && pose.grounded && r.doing === 'done') skier.land(false);
@@ -658,13 +679,14 @@ export class Tv {
       for (const d of [-half, half]) points.push((d * z) / k, 0, 8 - (d * x) / k, (d * z) / k, 2.6, 8 - (d * x) / k);
       return;
     }
-    if (this.phase === 'count' && this.isArriving && this.goAt - Date.now() > 1450) {
+    if (this.phase === 'count' && this.isArriving && this.goAt - Date.now() > 900) {
       // Close to the chairs, and further away once everybody is down.
       frame.at = -1;
       frame.front = frame.speed = 0;
       Object.assign(frame, { left: 0.04, right: 0.04, top: 0.1, bottom: 0.08 });
       const half = Math.max(3.6, list.length * 0.73 + 1);
-      for (const x of [-half, half]) points.push(x, 0, -4, x, 5.6, -2.6, x, 0, 1.5);
+      const back = -5 - 1.4 * list.length;
+      for (const x of [-half, half]) points.push(x, 0, -3, x, 0, 1.5, Math.sign(x) * 1.2, 5.6, back);
       return;
     }
     const goal = this.race!.length, { top } = this;

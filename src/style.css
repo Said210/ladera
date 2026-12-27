@@ -65,6 +65,31 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 }
 #toast.on { opacity: .94; transform: translate(-50%, 0); }
 
+/* How to play, shown while playing: faint, for the piste to be seen through it */
+#guide { position: absolute; left: 50%; bottom: calc(var(--bottom) + 58px); transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; gap: 2px; color: var(--ink); opacity: 0; transition: opacity .4s; pointer-events: none; z-index: 2; }
+#guide.on { opacity: .62; }
+#guide p { font-size: 17px; font-weight: 600; white-space: nowrap; text-shadow: 0 0 10px var(--halo), 0 0 3px var(--halo); }
+.racing #guide { bottom: calc(var(--bottom) + 84px); }
+.gesture { position: relative; width: 190px; height: 62px; display: grid; place-items: center; }
+.gesture > * { grid-area: 1 / 1; display: none; }
+.gesture svg { width: 54px; height: 54px; overflow: visible; fill: #ffffff80; stroke: currentColor; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+[data-by='tilt'][data-move='turn'] .phone { display: block; transform: rotate(calc(var(--w) * 24deg)); }
+[data-by='touch'][data-move='turn'] .way { display: block; width: 168px; height: 4px; margin-top: -36px; border-radius: 2px; background: linear-gradient(90deg, transparent, currentColor 22% 78%, transparent); opacity: .5; }
+[data-by='touch'][data-move='turn'] .hand { display: block; transform: translate(calc(var(--w) * 62px + 4px), 6px); }
+[data-move='jump']:not([data-by='keys']) .hand { display: block; animation: tap .8s ease-in-out infinite; }
+.gesture .ring { opacity: 0; fill: none; }
+[data-move='jump'] .ring { transform-origin: 27px 15px; animation: ring .8s ease-out infinite; }
+[data-by='keys'] .key { display: grid; place-items: center; min-width: 42px; height: 42px; padding-bottom: 3px; border-radius: 10px; border: 2px solid currentColor; background: #ffffff66; font-size: 22px; font-weight: 600; }
+.key.left { transform: translateX(-26px); } .key.right { transform: translateX(26px); }
+[data-by='keys'][data-move='jump'] .key:not(.space), [data-by='keys'][data-move='turn'] .space { display: none; }
+[data-by='keys'] .key.space { width: 132px; font-size: 16px; animation: press .8s ease-in-out infinite; }
+[data-side='-1'] .key.left, [data-side='1'] .key.right { background: #16324a; color: #fff8ef; }
+@keyframes tap { 0%, 60%, 100% { transform: translate(5px, 8px); } 25% { transform: translate(5px, 2px) scale(.93); } }
+@keyframes ring { 0%, 20% { opacity: 0; transform: scale(.4); } 35% { opacity: 1; } 90%, 100% { opacity: 0; transform: scale(1.5); } }
+@keyframes press { 0%, 60%, 100% { background: #ffffff66; } 25% { background: #16324a; color: #fff8ef; transform: translateY(3px); } }
+[data-state='paused'] #guide, [data-state='over'] #guide, [data-state='home'] #guide, [data-state='party'] #guide { opacity: 0; }
+body:not([data-state='home']) .practice { display: none; }
+
 .corner { position: absolute; top: calc(var(--top) - 6px); right: calc(var(--right) - 8px); display: flex; z-index: 4; }
 .round { width: 46px; height: 46px; display: grid; place-items: center; border-radius: 50%; }
 .round svg { width: 27px; height: 27px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
@@ -73,7 +98,7 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 #pause, #gear { display: none; }
 [data-state='run'] #pause, [data-state='lift'] #pause, [data-state='home'] #gear, [data-state='paused'] #gear { display: grid; }
 
-#puck { --turn: 0rad; position: absolute; left: 0; top: 0; width: 92px; height: 34px; margin: -84px 0 0 -46px; border-radius: 17px; border: 2px solid #ffffffb0; background: #16324a26; opacity: 0; transition: opacity .15s; pointer-events: none; }
+#puck { position: absolute; left: 0; top: 0; width: 92px; height: 34px; margin: -84px 0 0 -46px; border-radius: 17px; border: 2px solid #ffffffb0; background: #16324a26; opacity: 0; transition: opacity .15s; pointer-events: none; }
 #puck i { position: absolute; left: 50%; top: 50%; width: 20px; height: 20px; margin: -10px; border-radius: 50%; background: #fff; }
 
 /* Screens */
@@ -100,6 +125,8 @@ h1 span:nth-child(4) { --i: 3; } h1 span:nth-child(5) { --i: 4; } h1 span:nth-ch
 .control button { min-width: 100px; min-height: 42px; padding: 4px 16px 6px; border-radius: 21px; font-size: 17px; color: #16324a; }
 .control button[aria-pressed='true'] { background: #fff; box-shadow: 0 1px 5px #16324a3d; }
 .no-tilt .tilting { display: none; }
+/* On the screen of a party everybody has their own, chosen on their phone. */
+.tv .gear { display: none; }
 .option { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: min(100%, 330px); }
 .option span { font-size: 19px; text-shadow: 0 0 10px #fffc, 0 0 3px #fffc; }
 #settings { justify-content: flex-end; background: linear-gradient(transparent 26%, var(--snow) 66%); }
@@ -181,8 +208,9 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
   #paused { background: linear-gradient(90deg, transparent 40%, var(--snow) 80%); }
   #settings { background: linear-gradient(90deg, transparent 32%, var(--snow) 62%); }
   .option { width: 312px; }
-  .settings #settings .actions { gap: 8px; }
-  .settings #settings h2 { margin: 0; font-size: 28px; line-height: 1.1; }
+  .settings #settings h2 { display: none; }
+  .settings #settings .actions { gap: 7px; }
+  #guide, .racing #guide { left: 25%; bottom: calc(var(--bottom) + 2px); } /* over the trees, not over the piste */
   .settings #settings .go { min-height: 48px; margin-top: 4px; }
   #over { background: linear-gradient(90deg, transparent 34%, var(--snow) 74%); justify-content: center; }
   #over .actions { padding-bottom: 0; }

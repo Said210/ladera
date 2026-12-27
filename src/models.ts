@@ -1,6 +1,6 @@
 import {
-  BoxGeometry, BufferGeometry, Color, ConeGeometry, CylinderGeometry, Euler, Float32BufferAttribute,
-  IcosahedronGeometry, Matrix4, OctahedronGeometry, Quaternion, Vector3,
+  BoxGeometry, BufferGeometry, Color, ConeGeometry, CylinderGeometry, Euler, ExtrudeGeometry, Float32BufferAttribute,
+  IcosahedronGeometry, Matrix4, OctahedronGeometry, Quaternion, Shape, TorusGeometry, Vector2, Vector3,
 } from 'three';
 import { Kind, RAMP_H, RAMP_LEN, mulberry } from './sim';
 
@@ -372,13 +372,47 @@ export function chairBar() {
 export const BACK = 3.6;
 export function liftTower() {
   const b = new Builder();
-  b.add(tube(0.2, 0.34, 16, 8), '#5b7187', [BACK / 2, -7.6, 0]);
+  b.add(tube(0.2, 0.42, 28, 8), '#5b7187', [BACK / 2, -13.6, 0]);
   b.add(box(BACK + 1, 0.24, 0.34), PAINT, [BACK / 2, 0.42, 0]);
   b.add(rough(box(BACK + 0.8, 0.13, 0.36), 0.05, 5), SNOW, [BACK / 2, 0.6, 0]);
   for (const x of [0, BACK]) {
     b.add(box(0.1, 0.36, 0.1), STEEL, [x + 0.16, 0.2, 0]);
     b.add(box(0.07, 0.12, 1.3), STEEL, [x + 0.16, 0.06, 0]);
     for (const z of [-0.5, 0, 0.5]) b.add(tube(0.13, 0.13, 0.1, 8), CREAM, [x + 0.05, 0.13, z], { rot: [0, 0, Math.PI / 2] });
+  }
+  return b.build();
+}
+
+/** Where the chairs turn back: a wheel lying at the height of the cable, around the origin, as wide as the two cables are apart. */
+export const WHEEL = BACK / 2;
+export function liftWheel() {
+  const b = new Builder(), flat: V3 = [Math.PI / 2, 0, 0];
+  b.add(new TorusGeometry(WHEEL, 0.1, 6, 28), PAINT, [0, 0, 0], { rot: flat });
+  b.add(new TorusGeometry(WHEEL - 0.13, 0.06, 5, 28), CREAM, [0, 0.03, 0], { rot: flat });
+  for (let i = 0; i < 3; i++) b.add(box(WHEEL * 2 - 0.2, 0.09, 0.13), STEEL, [0, 0, 0], { rot: [0, (i / 3) * Math.PI, 0] });
+  return b.add(tube(0.42, 0.42, 0.22, 12), PAINT).build();
+}
+/** It hangs from a beam, whose mast stands uphill between the two cables: nothing in the way of whoever gets off. */
+const ARM = 4.6;
+export function liftPost() {
+  const b = new Builder();
+  b.add(tube(0.22, 0.36, 16, 8), '#5b7187', [0, -7.4, -ARM]);
+  b.add(box(0.3, 0.3, ARM + 1.1), PAINT, [0, 0.62, -ARM / 2 - 0.1]);
+  b.add(rough(box(0.34, 0.13, ARM + 0.9), 0.05, 5), SNOW, [0, 0.82, -ARM / 2 - 0.1]);
+  b.add(box(0.14, 0.14, 2.2), '#5b7187', [0, -0.15, -ARM + 0.8], { rot: [-0.72, 0, 0] });
+  return b.add(tube(0.16, 0.16, 0.6, 8), STEEL, [0, 0.3, 0]).build();
+}
+
+/** An arrow lying on the snow, pointing down the piste. In pieces, to follow it. */
+export function arrow() {
+  const b = new Builder(), orange = '#ff8a1f';
+  for (const x of [-1, 1]) {
+    for (let i = 0; i < 3; i++) {
+      const a = i / 3, c = (i + 1) / 3, at = (k: number, z: number): V3 => [x * k * 0.85, 0, 0.55 - k * 0.8 + z];
+      const corners = [at(a, 0), at(c, 0), at(c, -0.5), at(a, -0.5)];
+      if (x > 0) b.tri(orange, corners[0], corners[1], corners[2], corners[0], corners[2], corners[3]);
+      else b.tri(orange, corners[0], corners[2], corners[1], corners[0], corners[3], corners[2]);
+    }
   }
   return b.build();
 }
@@ -418,6 +452,40 @@ export function ski({ trim }: Look) {
   return b.build();
 }
 
+/** A snowboard: a long oval, flat in the middle and turned up at the tips. */
+function plank(wide: number, long: number, thick: number, up: number) {
+  const r = wide / 2, z = long / 2 - r, tip = z * 0.62, outline: Vector2[] = [];
+  for (const end of [1, -1]) {
+    for (let i = 0; i <= 10; i++) {
+      const a = (i / 10) * Math.PI;
+      outline.push(new Vector2(end * r * Math.cos(a), end * (z + r * Math.sin(a))));
+    }
+    // More points along the edges, for it to bend there.
+    for (const k of [0.8, 0.6, 0.3, 0, -0.3, -0.6, -0.8]) outline.push(new Vector2(-end * r * (0.9 + 0.1 * Math.abs(k)), end * k * z));
+  }
+  const g = new ExtrudeGeometry(new Shape(outline), { depth: thick, bevelEnabled: false }).rotateX(Math.PI / 2);
+  const p = g.getAttribute('position');
+  for (let i = 0; i < p.count; i++) {
+    const far = Math.abs(p.getZ(i)) - tip;
+    if (far > 0) p.setY(i, p.getY(i) + up * (far / (long / 2 - tip)) ** 2);
+  }
+  return g;
+}
+
+/** One board for both feet, which stand across it. */
+export const STANCE = 0.27;
+export function snowboard({ coat, trim }: Look) {
+  const b = new Builder();
+  b.add(plank(0.4, 1.84, 0.05, 0.16), trim, [0, 0.055, 0]);
+  // A stripe from tip to tip, in the colour of the jacket.
+  b.add(plank(0.13, 1.42, 0.014, 0.075), coat, [0, 0.071, 0]);
+  for (const s of [-1, 1]) {
+    b.add(box(0.34, 0.035, 0.2), '#22374a', [0, 0.085, s * STANCE]);
+    b.add(box(0.36, 0.17, 0.17), '#f2f4f6', [0, 0.16, s * STANCE]);
+  }
+  return b.build();
+}
+
 /** Unit-height leg, stretched between boot and hip. */
 export function leg() {
   return new Builder()
@@ -452,12 +520,13 @@ export function head({ trim }: Look) {
   return b.build();
 }
 
-/** Arm hanging from the shoulder with the pole in the hand. side: -1 left, 1 right. */
-export function arm(side: number, { coat, dark, trim }: Look) {
+/** Arm hanging from the shoulder, with a pole in the hand or without. side: -1 left, 1 right. */
+export function arm(side: number, { coat, dark, trim }: Look, hasPole = true) {
   const b = new Builder();
   b.add(tube(0.1, 0.085, 0.36, 6), coat, [side * 0.05, -0.16, 0.02], { rot: [0, 0, side * 0.28] });
   b.add(tube(0.085, 0.075, 0.34, 6), dark, [side * 0.11, -0.38, 0.13], { rot: [-0.95, 0, 0] });
   b.add(ball(0.09, 0), trim, [side * 0.11, -0.47, 0.28]);
+  if (!hasPole) return b.build();
   b.add(tube(0.018, 0.018, 1.05, 4), '#22374a', [side * 0.13, -0.72, -0.02], { rot: [0.95, 0, 0] });
   b.add(tube(0.06, 0.06, 0.02, 6), '#22374a', [side * 0.13, -0.98, -0.38], { rot: [0.95, 0, 0] });
   return b.build();

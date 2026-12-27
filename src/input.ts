@@ -23,11 +23,6 @@ export const tiltPossible = () => !!orientationCtor() && hasTouch();
 export class Input {
   control: Control = 'touch';
   steer = 0;
-  /**
-   * How much of the way across the piste goes up the screen. 0: only left and right
-   * count. Seen from the side, dragging up means the same as dragging right.
-   */
-  slant = 0;
   /** Called when tilt was chosen but the device sends nothing. */
   onTiltSilent: (() => void) | null = null;
   /** A short press that did not steer. */
@@ -60,8 +55,6 @@ export class Input {
 
   private left = false;
   private right = false;
-  private up = false;
-  private down = false;
 
   constructor(surface: HTMLElement) {
     // Phones: touch events, because Safari may cancel a pointer halfway through a slide to
@@ -96,8 +89,6 @@ export class Input {
     const key = (down: boolean) => (e: KeyboardEvent) => {
       if (e.code === 'ArrowLeft' || e.code === 'KeyA') this.left = down;
       else if (e.code === 'ArrowRight' || e.code === 'KeyD') this.right = down;
-      else if (this.slant && (e.code === 'ArrowUp' || e.code === 'KeyW')) this.up = down;
-      else if (this.slant && (e.code === 'ArrowDown' || e.code === 'KeyS')) this.down = down;
       else return;
       e.preventDefault();
     };
@@ -120,7 +111,7 @@ export class Input {
     this.finger = id;
     this.x = x;
     this.y = y;
-    this.start = this.across;
+    this.start = this.x;
     this.dragging = false;
     this.held = 0;
   }
@@ -218,11 +209,6 @@ export class Input {
     this.silence = this.control === 'tilt' && !this.gotTilt ? 0 : -1;
   }
 
-  /** Where the finger is along the way across the piste, in pixels. */
-  private get across() {
-    return this.x - this.y * this.slant;
-  }
-
   /** The finger is turning, not just resting or tapping. */
   private get steering() {
     return this.dragging || this.held > HOLD_DELAY;
@@ -231,7 +217,7 @@ export class Input {
   release() {
     this.presses.clear(); // a press that began on another screen is not a tap
     this.finger = -1;
-    this.left = this.right = this.up = this.down = false;
+    this.left = this.right = false;
     this.touch = 0;
   }
 
@@ -248,18 +234,18 @@ export class Input {
 
     if (this.finger !== -1) {
       this.held += dt;
-      if (!this.dragging && Math.abs(this.across - this.start) > DRAG_START) {
+      if (!this.dragging && Math.abs(this.x - this.start) > DRAG_START) {
         this.dragging = true;
         // Coming from a held side, keep that amount of turn as the starting point.
-        this.start = this.held > HOLD_DELAY ? this.across - this.touch * DRAG_FULL : this.start;
+        this.start = this.held > HOLD_DELAY ? this.x - this.touch * DRAG_FULL : this.start;
       }
       if (this.dragging) {
         // The anchor trails the finger so turning back is always immediate.
         const reach = DRAG_FULL;
-        this.start = clamp(this.start, this.across - reach, this.across + reach);
-        this.touch = clamp((this.across - this.start) / DRAG_FULL, -1, 1);
+        this.start = clamp(this.start, this.x - reach, this.x + reach);
+        this.touch = clamp((this.x - this.start) / DRAG_FULL, -1, 1);
       } else if (this.held > HOLD_DELAY) {
-        const side = this.across < (window.innerWidth - window.innerHeight * this.slant) / 2 ? -1 : 1;
+        const side = this.x < window.innerWidth / 2 ? -1 : 1;
         // Quick to bite, to make up for the time spent telling a hold from a tap.
         this.touch += (side * 0.85 - this.touch) * (1 - Math.exp(-17 * dt));
       } else {
@@ -280,7 +266,7 @@ export class Input {
     }
     this.tilt += (target - this.tilt) * (1 - Math.exp(-this.tiltSpeed * dt));
 
-    const keys = (this.right || this.up ? 1 : 0) - (this.left || this.down ? 1 : 0);
+    const keys = (this.right ? 1 : 0) - (this.left ? 1 : 0);
     this.steer = keys || ((this.finger !== -1 && this.steering) || Math.abs(this.touch) > 0.02 ? this.touch : this.tilt);
   }
 }

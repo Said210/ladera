@@ -132,6 +132,9 @@ export function savedScreenRace(code: string, round: number): ScreenRace | null 
   return { code, race, rows, clock };
 }
 
+/** A phone tells the screen what it goes down on, by the way that the two use to find each other. */
+export const ON_SKIS = '{"k":"skis"}', ON_SNOWBOARD = '{"k":"snowboard"}';
+
 /** What the screen tells a phone, and what comes with it. */
 export const News = {
   Fell: 0, Up: 1, /** place */ Place: 2, /** milliseconds */ Finish: 3, /** how hard, 0..1 */ Land: 4,

@@ -46,6 +46,9 @@ export const RAMP_H = 1.15;
 const GRAVITY = 15;
 const LAUNCH = 7;
 const SPAWN_AHEAD = 78;
+/** Learning to ski, for whoever is new: where the turns are over and it is time to jump, and where the piste proper begins. */
+export const PRACTICE = { jump: 72, end: 104 };
+const PRACTICE_PACE = 0.82;
 const KEEP_BEHIND = 34;
 export const POOL = 240;
 const COMBO_TIME = 4;
@@ -83,6 +86,8 @@ const GRAB_OVER = 0.14, GRAB_UNDER = 0.32; // how far above or below its top the
 const STEP_UP = 0.3; // a line this low can be ridden onto straight from the snow
 const SLIDE_POINTS = 3; // per metre
 const SLIDE_DROP = 2.4; // take-off speed where the line ends
+const RAIL_EDGE = 5.8; // the furthest from the middle that one can be
+const RAIL_GEMS = 0.2; // how likely it is to have gems along it
 
 export const Trick = { None: -1, Spin: 0, Grab: 1, Eagle: 2, Back: 3, Front: 4, Tornado: 5 } as const;
 export type Trick = (typeof Trick)[keyof typeof Trick];
@@ -374,8 +379,8 @@ type Look = 'pines' | 'fence';
 
 /** Distance from which each new thing appears. */
 const DEBUTS: [Piece, number][] = [['rails', 170], ['ice', 400], ['fences', 720], ['ball', 1080], ['cat', 1500]];
-const WOODS: [Piece, number][] = [['gates', 26], ['slalom', 20], ['funnel', 16], ['diagonal', 18], ['island', 20], ['avenue', 14], ['lane', 22], ['rails', 26]];
-const SETS: [Piece, number][] = [['ramp', 60], ['rails', 70], ['ice', 12], ['fences', 16], ['ball', 18], ['cat', 14]];
+const WOODS: [Piece, number][] = [['gates', 26], ['slalom', 20], ['funnel', 16], ['diagonal', 18], ['island', 20], ['avenue', 14], ['lane', 22], ['rails', 14]];
+const SETS: [Piece, number][] = [['ramp', 60], ['rails', 42], ['ice', 12], ['fences', 16], ['ball', 18], ['cat', 14]];
 
 export class Sim {
   // Skier. The p* fields hold the previous step, for render interpolation.
@@ -461,6 +466,10 @@ export class Sim {
   goal = 0;
   /** Wider openings, for a group on a shared screen. The same for all of them, and set before reset(). */
   isWide = false;
+  /** Begins with a few trees to learn on. Set it before reset(). */
+  isPractice = false;
+  /** To which side its first trees are passed, 1 or -1. For the tests. */
+  practiceSide = 1;
   /** Seconds left in which nothing can be hit, after getting up. */
   shield = 0;
   /** Past the finish: brakes to a stop here and nothing counts any more. 0: still racing. */
@@ -552,14 +561,47 @@ export class Sim {
     this.safeLine.length = 0;
     this.way = [{ s: 0, p: 0 }];
     this.lay(0, 0);
-    // An empty start, with the first snowman within reach.
+    if (this.isPractice) this.practise();
+    else this.open();
+    this.generate();
+  }
+
+  /** An empty start, with the first snowman within reach. */
+  private open() {
     this.go(14, 0);
     this.go(16, this.side);
     this.go(12, this.side);
     this.gems(16, 27, 4);
     this.add(Kind.Snowman, this.side * 2.4, 34, 1, 1);
-    this.generate();
   }
+
+  /** Trees to go round on one side, trees to go round on the other, and a log to jump over. */
+  private practise() {
+    const { side } = this, wide = 3.6;
+    this.practiceSide = side;
+    const grove = (s: number, way: number) => {
+      const group = ++this.groups;
+      for (const [off, ds, size] of [[0.3, 0, 0.9], [-1.5, -0.8, 1.05], [-3.4, 0.5, 0.95], [-5, -0.5, 1.1]]) this.add(Kind.Pine, way * off, s + ds, size, off * 7, 0, { group });
+    };
+    this.go(18, 0);
+    this.go(11, side * wide);
+    this.go(10, side * wide);
+    this.go(20, -side * wide);
+    this.go(9, -side * wide);
+    this.go(PRACTICE.jump + 6 - this.tip.s, -side * 4.2);
+    this.go(PRACTICE.end - this.tip.s, -side * 4.2);
+    grove(33, side);
+    grove(63, -side);
+    this.gems(19, 36, 5);
+    this.gems(45, 66, 6);
+    // The way round is there too, by the edge.
+    const logs = 92, group = ++this.groups, { hw } = SHAPE[Kind.Log];
+    for (let off = -side * 1.1; Math.abs(off) + hw < EDGE; off += side * 2.8) this.add(Kind.Log, off, logs, 1, off, 0, { group });
+    for (let i = 0; i < 4; i++) this.add(Kind.Gem, side * 0.8, logs - 3 + i * 2, 1, i * 0.5, [1.3, 1.8, 1.8, 1.3][i]);
+  }
+
+  /** Still on the part to learn on. */
+  get isPractising() { return this.isPractice && this.s < PRACTICE.end; }
 
   /** Takes everything off the piste. */
   clear() {
@@ -672,7 +714,7 @@ export class Sim {
     if (!this.lag) { this.lateHeading = this.heading; this.lateRate = this.turnRate; }
 
     this.burst *= Math.exp(-dt / BURST_TIME);
-    const wanted = this.help * Math.min(TOP_SPEED, cruiseSpeed(this.s) + this.flow + this.burst) * (1 - 0.1 * Math.abs(this.heading)) * (this.inPowder || this.deep > 0 ? 0.8 : 1);
+    const wanted = this.help * (this.isPractising ? PRACTICE_PACE : 1) * Math.min(TOP_SPEED, cruiseSpeed(this.s) + this.flow + this.burst) * (1 - 0.1 * Math.abs(this.heading)) * (this.inPowder || this.deep > 0 ? 0.8 : 1);
     const push = this.burst > 0.3 && wanted > this.speed ? 3.5 : this.time < 2 ? 1.7 : 1.2;
     this.speed += (wanted - this.speed) * (1 - Math.exp(-push * dt));
     if (this.stopAt) this.speed = Math.min(this.speed, Math.sqrt(2 * BRAKES * Math.max(0, this.stopAt - this.s)));
@@ -1443,23 +1485,35 @@ export class Sim {
   }
 
   /**
-   * A rail, or a fence with no trees in it, down the middle of the piste: something to slide
-   * along. The safe line goes beside it. Rails start down on the snow; a fence takes a hop.
+   * A rail, or a fence with no trees in it: something to slide along. Mostly to one side of the
+   * piste, with the safe line beside it. Rails start down on the snow; a fence takes a hop.
    */
   private rails(limit: number, debut: boolean) {
-    const { s, p } = this.tip, v = coursePace(s), d = difficulty(s), late = lateness(s);
-    const isRail = debut || this.rand() < 0.62, count = isRail && !debut && this.rand() < 0.15 + 0.5 * late ? 2 : 1;
-    const rest = v * 0.8, n = Math.round((v * mix(0.85, 1.05, d) * (count > 1 ? 0.75 : 1)) / 2.2), long = n * 2.2, gap = v * 0.55, after = v * 0.75;
+    const { s, p } = this.tip, v = coursePace(s), late = lateness(s);
+    const isRail = debut || this.rand() < 0.68, count = isRail && !debut && this.rand() < 0.2 + 0.4 * late ? 2 : 1;
+    const rest = v * 0.8, n = Math.round((v * mix(0.6, 1.2, this.rand()) * (count > 1 ? 0.75 : 1)) / 2.2), long = n * 2.2, gap = v * 0.55, after = v * 0.75;
     if (s + rest + long * count + gap * (count - 1) + after > limit) return false;
-    const side = Math.sign(p) || this.side;
-    this.go(rest, side * 2.5);
+    // One in five stays near the middle.
+    const wish = this.rand() < 0.5 ? -1 : 1, spot = wish * (this.rand() < 0.2 ? this.rand() * 0.8 : mix(2.6, 5.2, this.rand()));
+    this.go(rest, spot - wish * 2.8);
     const from = this.tip.s, to = from + long * count + gap * (count - 1);
-    this.go(to - from, this.tip.p);
+    this.go(to - from, this.tip.p + (p - this.tip.p) * 0.15);
     this.go(after, this.tip.p * 0.8);
-    const kind = isRail ? Kind.Rail : Kind.Fence, away = Math.max(2.5, this.berth(from, SHAPE[kind].r) + 0.4, this.berth(to, SHAPE[kind].r) + 0.4);
-    const at = (z: number) => this.pathAt(z) - side * away;
+    const kind = isRail ? Kind.Rail : Kind.Fence, away = Math.max(2.6, this.berth(from, SHAPE[kind].r) + 0.4, this.berth(to, SHAPE[kind].r) + 0.4);
+    let end = 0;
     for (let k = 0; k < count; k++) {
       const start = from + k * (long + gap), group = ++this.groups;
+      // The second one may be across the safe line. Whatever is chosen has to fit on the piste.
+      const room = (side: number) => RAIL_EDGE - away - Math.max(side * this.pathAt(start), side * this.pathAt(start + long));
+      let side = k && this.rand() < 0.6 ? -wish : wish;
+      if (room(side) < 0) side = -side;
+      if (room(side) < 0) return true;
+      // Straight, at an angle, or with a bend halfway, always leaning away from the safe line.
+      const shape = Math.floor(this.rand() * 3), lean = shape && Math.min(room(side), long * 0.2, mix(1.2, 2.8, this.rand())), isBack = this.rand() < 0.5;
+      const at = (z: number) => {
+        const u = clamp((z - start) / long, 0, 1), part = isBack ? 1 - u : u;
+        return this.pathAt(z) + side * (away + lean * (shape === 2 ? clamp((part - 0.3) / 0.4, 0, 1) : part));
+      };
       for (let i = 0; i < n; i++) {
         const s0 = start + i * 2.2, s1 = s0 + 2.2, mid = (s0 + s1) / 2, x0 = centerX(s0) + at(s0), x1 = centerX(s1) + at(s1);
         if (this.tracked(at(mid), mid, 1)) return true;
@@ -1467,14 +1521,17 @@ export class Sim {
         const e = this.add(kind, (x0 + x1) / 2 - centerX(mid), mid, 1, 0, 0, { group, turn, hw, hl: hw * Math.sin(turn), ride: true, dip: isRail && i === 0 ? SHAPE[kind].h : 0 });
         if (!e) return true;
       }
-      const gems = Math.min(6, Math.floor(long / 3));
+      end = at(start + long);
+      // One in five comes with gems all along it.
+      if (this.rand() >= RAIL_GEMS) continue;
+      const gems = Math.max(3, Math.round(long / 2));
       for (let i = 0; i < gems; i++) {
-        const z = start + mix(2.5, long - 0.8, i / Math.max(1, gems - 1));
+        const z = start + mix(1.6, long - 0.6, i / (gems - 1));
         this.add(Kind.Gem, at(z), z, 1, i * 0.5, SHAPE[kind].h + 0.9);
       }
     }
     // Now and then somebody made of snow waits at the end of it.
-    if (this.rand() < 0.45) this.add(Kind.Snowman, at(to) * 0.9, to + v * 0.55, 0.9 + this.rand() * 0.2, this.rand() * 6.28);
+    if (this.rand() < 0.3) this.add(Kind.Snowman, end * 0.9, to + v * 0.55, 0.9 + this.rand() * 0.2, this.rand() * 6.28);
     return true;
   }
 

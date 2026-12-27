@@ -4,7 +4,7 @@
 // a single part: npm test -- 60, npm test -- 300 races
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Sim, Kind, isLine, SKIER_R, STEP, HALF_WIDTH, centerSlope, centerX, cruiseSpeed, lineAt, moverAt, mulberry, nextCliff, type Ent } from '../src/sim';
+import { Sim, Kind, PRACTICE, isLine, SKIER_R, STEP, HALF_WIDTH, centerSlope, centerX, cruiseSpeed, lineAt, moverAt, mulberry, nextCliff, type Ent } from '../src/sim';
 
 type Bot = (sim: Sim, live: Set<Ent>) => number;
 type MakeBot = (nodes: number[][], rand: () => number) => Bot;
@@ -12,7 +12,7 @@ interface Result { smashed: number; tricks: number; wobbles: number; dist: numbe
 
 const SEEDS = Number(process.argv[2] ?? 300);
 const MAX_DIST = 8000;
-const PARTS = ['line', 'same', 'safe', 'fast', 'tricks', 'rails', 'crowd', 'regular', 'regular-hops', 'regular-spam', 'expert', 'expert-hops', 'expert-spam', 'races', 'screen'] as const;
+const PARTS = ['line', 'practice', 'same', 'safe', 'fast', 'tricks', 'rails', 'crowd', 'regular', 'regular-hops', 'regular-spam', 'expert', 'expert-hops', 'expert-spam', 'races', 'screen'] as const;
 const PART = process.argv[3] as (typeof PARTS)[number] | undefined;
 if (!PART) {
   const codes = await Promise.all(PARTS.map((part) => new Promise<number>((done) => {
@@ -287,6 +287,33 @@ if (PART === 'same') {
   expect(!unequal, 'the same seed gives different courses');
 }
 
+// The easy trees for whoever is new: a skier who only follows the way gets past all of them, and
+// so does one who jumps the log when told to. What comes after is a piste like any other.
+if (PART === 'practice') {
+  let fell = 0, jumped = 0, tightest = Infinity, slowest = 0, quickest = Infinity;
+  for (let seed = 1; seed <= SEEDS; seed++) for (const jumps of [false, true]) {
+    const live = new Set<Ent>(), nodes: number[][] = [];
+    const sim = new Sim({ spawn: (e) => live.add(e), despawn: (e) => live.delete(e), event: (name, e) => { if (name === 'over' && e!.kind === Kind.Log) jumped++; } });
+    sim.tracePath((s, x) => nodes.push([s, x]));
+    sim.isPractice = true;
+    sim.reset(seed);
+    const guided = follower(nodes);
+    while (sim.isPractising && !sim.crashed) {
+      const isAtLogs = jumps && sim.s > PRACTICE.jump;
+      if (isAtLogs && sim.s > 88 && sim.s < 88.2) sim.tap(0);
+      sim.step(isAtLogs ? Math.max(-1, Math.min(1, (sim.practiceSide * 0.8 - sim.x + centerX(sim.s)) * 0.3)) : guided(sim, live));
+      for (const e of live) if (e.kind === Kind.Pine) tightest = Math.min(tightest, Math.hypot(e.x - sim.x, e.s - sim.s) - e.r - SKIER_R);
+    }
+    if (sim.crashed) fell++;
+    slowest = Math.max(slowest, sim.time);
+    quickest = Math.min(quickest, sim.time);
+  }
+  console.log(`Practice: ${SEEDS * 2} runs, ${fell} falls, ${jumped}/${SEEDS} logs jumped, ${tightest.toFixed(1)} m to the nearest tree, ${quickest.toFixed(1)}-${slowest.toFixed(1)} s`);
+  expect(!fell, 'somebody who follows the way falls while practising');
+  expect(jumped === SEEDS, 'the log cannot be jumped when told to');
+  expect(tightest > 1, 'the trees to learn on are too close');
+}
+
 // 3. Physics and difficulty.
 const run = (name: string, bot: MakeBot, max?: number) => {
   const results = Array.from({ length: SEEDS }, (_, i) => play(i + 1, bot, max));
@@ -337,11 +364,19 @@ if (onLine[PART]) {
  */
 if (PART === 'rails') {
   let seen = 0, taken = 0, metres = 0, longest = 0, crashes = 0, points = 0, distance = 0;
+  let aside = 0, left = 0, withGems = 0, bent = 0;
   const where: string[] = [], byKind = { [Kind.Rail]: [0, 0], [Kind.Fence]: [0, 0] } as Record<number, number[]>;
   for (let seed = 1; seed <= SEEDS; seed++) {
-    const live = new Set<Ent>(), nodes: number[][] = [], runs = new Map<number, Ent>(), ridden = new Set<number>();
+    const live = new Set<Ent>(), nodes: number[][] = [], runs = new Map<number, Ent>(), ridden = new Set<number>(), paid = new Set<number>(), turns = new Map<number, number[]>();
     const sim: Sim = new Sim({
-      spawn(e) { live.add(e); if (e.ride && !runs.has(e.group)) runs.set(e.group, { ...e }); },
+      spawn(e) {
+        live.add(e);
+        if (e.ride) {
+          if (!runs.has(e.group)) runs.set(e.group, { ...e });
+          turns.set(e.group, [...(turns.get(e.group) ?? []), e.x - centerX(e.s)]);
+        }
+        if (e.kind === Kind.Gem) for (const o of live) if (o.ride && Math.abs(o.s - e.s) <= o.hw + 0.1 && Math.abs(o.x - e.x) < 1) paid.add(o.group);
+      },
       despawn: (e) => live.delete(e),
       event(name, e, value) {
         if (name === 'grind') ridden.add(e!.group);
@@ -370,11 +405,21 @@ if (PART === 'rails') {
     for (const [group, e] of runs) if (e.s < sim.s - 5) {
       seen++; byKind[e.kind][0]++;
       if (ridden.has(group)) { taken++; byKind[e.kind][1]++; }
+      const at = turns.get(group)!, middle = at.reduce((sum, x) => sum + x, 0) / at.length;
+      if (Math.abs(middle) > 1.8) aside++;
+      if (middle < 0) left++;
+      if (paid.has(group)) withGems++;
+      if (Math.max(...at) - Math.min(...at) > 0.8) bent++;
     }
     distance += sim.s;
   }
   console.log(`Rails and fences to slide along: ${seen} in ${(distance / 1000).toFixed(0)} km, one every ${(distance / seen).toFixed(0)} m. Taken: rails ${byKind[Kind.Rail][1]}/${byKind[Kind.Rail][0]}, fences ${byKind[Kind.Fence][1]}/${byKind[Kind.Fence][0]}`);
   console.log(`${(metres / taken).toFixed(1)} m each, ${longest.toFixed(1)} m the longest, ${(points / distance).toFixed(2)} points per metre of piste, ${crashes} crashes${where.length ? `\n  ${where.slice(0, 12).join('\n  ')}` : ''}`);
+  const share = (n: number) => `${((n / seen) * 100).toFixed(0)}%`;
+  console.log(`To one side ${share(aside)}, on the left ${share(left)}, not straight ${share(bent)}, with gems ${share(withGems)}`);
+  expect(aside > seen * 0.6, 'too many down the middle');
+  expect(left > seen * 0.35 && left < seen * 0.65, 'most of them on the same side');
+  expect(withGems > seen * 0.12 && withGems < seen * 0.28, 'gems on more or fewer than one in five');
   expect(taken > seen * 0.8, 'too few could be taken');
   expect(crashes === 0, 'crashed getting on or off');
 }

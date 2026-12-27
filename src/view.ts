@@ -8,7 +8,7 @@ import {
   ARCH_EVERY, BEND, FLAG_OFF, FLAG_ROW, HALF_WIDTH, KIND_COUNT, Kind, POOL, SIGN_EVERY, SLOPE,
   centerSlope, centerX, groundY, hasFlag, isLine, knot, lineAt, lipY, moverAt, mulberry, nextCliff, type Cliff, type Ent,
 } from './sim';
-import { Builder, LOOKS, OBSTACLES, PIECES, archPost, cabin, fence, flag, person, pine, signPost, stand } from './models';
+import { Builder, LOOKS, OBSTACLES, PIECES, archPost, arrow, cabin, fence, flag, person, pine, signPost, stand } from './models';
 import { blankPalette, samplePalette } from './palette';
 import { Lift } from './lift';
 import { Skier, type Pose } from './skier';
@@ -17,6 +17,7 @@ import * as glsl from './shaders';
 
 const CELL = 1.5;
 const DECOR_ROW = FLAG_ROW;
+const ARROWS = 11, ARROW_GAP = 3;
 const DECOR_ROWS = 56;
 const DECOR_BEHIND = 36;
 const CROWD = 96;
@@ -53,17 +54,14 @@ const damp = (a: number, b: number, rate: number, dt: number) => a + (b - a) * (
 const smooth = (t: number) => { const c = Math.max(0, Math.min(1, t)); return c * c * (3 - 2 * c); };
 
 /** Camera framing. ax/ay: where the skier sits on screen, from -1 to 1. */
-interface Layout { tall: boolean; side: boolean; yaw: number; pitch: number; ax: number; ay: number; minW: number; slots: number; gridX: number; gridZ: [number, number] }
-const PORTRAIT: Layout = { tall: true, side: false, yaw: 0.37, pitch: 0.61, ax: 0.2, ay: 0.2, minW: 17.5, slots: 5, gridX: 24, gridZ: [-24, 46] };
-const LANDSCAPE: Layout = { tall: false, side: false, yaw: -0.98, pitch: 0.52, ax: -0.4, ay: 0.16, minW: 0, slots: 9, gridX: 36, gridZ: [-36, 48] };
-
-// The second camera: lower, closer and from the side, with the mountains in view.
-const SIDE_PORTRAIT: Layout = { tall: true, side: true, yaw: -0.48, pitch: 0.43, ax: -0.36, ay: 0.26, minW: 11, slots: 5, gridX: 24, gridZ: [-24, 46] };
-const SIDE_LANDSCAPE: Layout = { tall: false, side: true, yaw: -1.1, pitch: 0.46, ax: -0.42, ay: 0.16, minW: 0, slots: 9, gridX: 36, gridZ: [-36, 48] };
+interface Layout { tall: boolean; yaw: number; pitch: number; ax: number; ay: number; minW: number; slots: number; gridX: number; gridZ: [number, number] }
+const PORTRAIT: Layout = { tall: true, yaw: 0.37, pitch: 0.61, ax: 0.2, ay: 0.2, minW: 17.5, slots: 5, gridX: 24, gridZ: [-24, 46] };
+const LANDSCAPE: Layout = { tall: false, yaw: -0.98, pitch: 0.52, ax: -0.4, ay: 0.16, minW: 0, slots: 9, gridX: 36, gridZ: [-36, 48] };
 // On a shared screen: turned so that the piste runs from corner to corner of a wide picture,
 // and looking further down on it, so that trees hide little of what everybody must see.
-const GROUP: Layout = { tall: false, side: false, yaw: -1.02, pitch: 0.64, ax: 0, ay: 0, minW: 0, slots: 9, gridX: 46, gridZ: [-44, 48] };
-const GROUP_SIDE: Layout = { ...GROUP, side: true, yaw: -1.14, pitch: 0.5 };
+const GROUP: Layout = { tall: false, yaw: -1.02, pitch: 0.64, ax: 0, ay: 0, minW: 0, slots: 9, gridX: 46, gridZ: [-44, 48] };
+/** The hill behind the start keeps its shape until it is this far away, well out of the picture. */
+const HILL_GONE = 90;
 const PINE_H = 3.1;
 const ZONE_FLAGS = 8; // on each side of the way over a cliff
 
@@ -307,7 +305,7 @@ class Wrecks {
   }
 }
 
-/** The two lines the skis leave: ribbons in one ring buffer. */
+/** The two lines the skis leave, or the two edges of a board: ribbons in one ring buffer. */
 class Tracks {
   readonly mesh: Mesh;
   private data = new Float32Array(TRAIL * 16);
@@ -339,7 +337,7 @@ class Tracks {
     this.attr.needsUpdate = true;
   }
 
-  update(p: Pose, powder: boolean) {
+  update(p: Pose, powder: boolean, isOnBoard: boolean) {
     const d = this.data, ahead = p.s - this.lastS;
     // Got up somewhere else: two unseen points in between, so no line joins both places.
     const jumped = Math.abs(ahead) > 2.5;
@@ -354,7 +352,7 @@ class Tracks {
     const a = !jumped && p.grounded && p.alt < 0.25 ? 0.75 + skid * 0.25 : 0;
     const write = (i: number, alpha: number) => {
       for (let k = 0; k < 2; k++) {
-        const c = (k ? 1 : -1) * 0.2;
+        const c = (k ? 1 : -1) * (isOnBoard ? 0.09 : 0.2);
         for (let e = 0; e < 2; e++) {
           const o = (i * 4 + k * 2 + e) * 4, off = c + (e ? w : -w);
           d[o] = p.x + cos * off;
@@ -400,7 +398,6 @@ export class View {
   private scene = new Scene();
   private camera = new OrthographicCamera(-1, 1, 1, -1, 1, 320);
   private layout = PORTRAIT;
-  private sideOn = false;
   /** Set while several skiers share this screen. */
   private frame: Frame | null = null;
   private frameH = 0;
@@ -437,26 +434,35 @@ export class View {
   private laneYaw = 0;
   private lean = 0;
   private hug = 1;
+  private follow = 1;
   private brush = 0;
   private best = 0;
-  /** 1: the hill ends in a ridge with sky above. 0: it fills the screen. */
+  /** 1: the sky shows over the hill. 0: the top of the picture dissolves into mist. */
   private ridge = 1;
+  /**
+   * The hill ends in a ridge with sky above. It belongs to a place and stays there: it does not
+   * follow the camera, or the snow would change shape on the way down.
+   */
+  private hill = { isOn: true, x: 0, z: 0, yaw: 0 };
+  /** On the end screen it takes the place of the slope behind a cloud. 0 to 1: it comes, 1 to 2: it goes. */
+  private cloud = 2;
+  private backdrop: Mesh[] = [];
 
   private u = {
     uTime: { value: 0 },
     uFocus: { value: this.focus },
     uAway: { value: new Vector2() },
+    uHill: { value: new Vector2() },
     uBend: { value: new Vector4() },
-    uBanks: { value: new Vector4() },
+    uBanks: { value: new Vector2() },
     uCliff: { value: new Vector4(-1e4, 0, 0, 0) },
     uZone: { value: new Vector4() },
-    uFog: { value: new Vector2(1, 0) },
     uDot: { value: 1 },
     uShake: { value: new Vector4(0, 0, -9, 0) },
     uScreenH: { value: 1 },
     uGrid: { value: new Vector4(CELL, 0, 0, 0) },
     uSunDir: { value: new Vector3(0, 1, 0) },
-    uView: { value: new Vector4() },
+    uView: { value: new Vector3() },
     uDisc: { value: new Vector3() },
     uScroll: { value: 0 },
     uNight: { value: 0 },
@@ -467,6 +473,7 @@ export class View {
     uRidge: { value: 1 },
     uMist: { value: this.palette.mist },
     uMistBand: { value: new Vector2(0.8, 0) },
+    uCloud: { value: new Vector3(0, 1, 0) },
     uPx: { value: 1 },
     uBrush: { value: [new Vector4(0, 0, -9, 0), new Vector4(0, 0, -9, 0)] },
     uJoy: { value: new Vector2(0, 1) },
@@ -536,6 +543,9 @@ export class View {
   private rushLines: Mesh;
 
   private tracks: Tracks;
+  /** Arrows on the snow that show the way: where it goes at each distance. null: none. */
+  way: ((s: number) => number) | null = null;
+  private arrows: InstancedMesh;
   /** The chairlift at the top. */
   readonly lift: Lift;
   /** Makes one more skier, in the colours of that player. */
@@ -550,6 +560,9 @@ export class View {
   private turn = new Quaternion();
   private v = new Vector3();
   private sc = new Vector3();
+
+  /** The player's own: on a snowboard instead of skis. */
+  set isOnBoard(isOn: boolean) { this.skier.isOnBoard = isOn; }
 
   constructor(canvas: HTMLCanvasElement) {
     this.renderer = new WebGLRenderer({ canvas, antialias: true, stencil: true, powerPreference: 'high-performance' });
@@ -567,6 +580,7 @@ export class View {
       ...blend, stencilWrite: true, stencilRef: 1, stencilFunc: NotEqualStencilFunc, stencilZPass: ReplaceStencilOp,
     };
     const solid = mat(glsl.objectVertex, glsl.objectFragment);
+    const long = mat(glsl.objectVertex, glsl.objectFragment, { defines: { LONG: 1 } });
     const sway = mat(glsl.objectVertex, glsl.objectFragment, { defines: { SWAY: 1 } });
     const spin = mat(glsl.objectVertex, glsl.objectFragment, { defines: { SPIN: 1 } });
     const shadow = mat(glsl.shadowVertex, glsl.shadowFragment, once);
@@ -586,12 +600,12 @@ export class View {
     this.tracks = new Tracks(this.scene, trail);
 
     // Obstacles
-    const icy = mat(glsl.objectVertex, glsl.objectFragment, { ...blend, defines: { DRAPE: 1, ICE: 1 } });
+    const icy = mat(glsl.objectVertex, glsl.objectFragment, { ...blend, defines: { DRAPE: 1, ICE: 1, LONG: 1 } });
     const caps = [170, 40, 130, 70, 6, 4, 24, 6, 110, 10];
     for (let k = 0; k < KIND_COUNT; k++) {
       const swaying = k === Kind.Pine;
       this.packs.push(new Pack(
-        this.scene, OBSTACLES[k](), swaying ? sway : k === Kind.Gem ? spin : k === Kind.Ice ? icy : k === Kind.Snowman ? jolly[0] : solid,
+        this.scene, OBSTACLES[k](), swaying ? sway : k === Kind.Gem ? spin : k === Kind.Ice ? icy : k === Kind.Snowman ? jolly[0] : k === Kind.Log || isLine(k as Kind) ? long : solid,
         k === Kind.Ice ? null : swaying ? shadowSway : k === Kind.Snowman ? jolly[1] : shadow, caps[k],
       ));
     }
@@ -615,12 +629,17 @@ export class View {
     const orange = new InstancedBufferAttribute(new Float32Array(ZONE_FLAGS * 2).fill(2), 1);
     this.zoneFlags = decor(flag().setAttribute('aTint', orange), ...variant('FLAG'), ZONE_FLAGS * 2);
     this.cabins = [['#a3603f', '#7d452e'], ['#b5493c', '#7f2f29']].map(([wall, beam]) => decor(cabin(wall, beam), solid, shadow, HOUSES.length));
-    this.yards = decor(fence(), solid, shadow, YARDS);
+    this.yards = decor(fence(), long, shadow, YARDS);
     this.crowd = decor(person(), ...variant('CROWD'), CROWD);
     this.posts = decor(signPost(), solid, shadow, SIGNS);
     this.archPosts = decor(archPost(), solid, shadow, 2);
     this.stands = decor(stand(), solid, shadow, 1);
-    this.lift = new Lift(this.scene, solid, shadow);
+    this.lift = new Lift(this.scene, long, shadow);
+    this.arrows = new InstancedMesh(arrow(), mat(glsl.objectVertex, glsl.objectFragment, { ...blend, defines: { DRAPE: 1, LONG: 1, FAINT: 1 } }), ARROWS);
+    this.arrows.instanceMatrix.setUsage(DynamicDrawUsage);
+    this.arrows.frustumCulled = false;
+    this.arrows.renderOrder = 1; // on the snow, under everything else
+    this.scene.add(this.arrows);
     const panel = (w: number, h: number, px: number) => {
       const p = new Panel(w, h, px, this.u, glsl.objectVertex, glsl.objectFragment);
       this.scene.add(p.mesh);
@@ -688,6 +707,7 @@ export class View {
     sky.frustumCulled = false;
     sky.renderOrder = 10;
     this.scene.add(mountains, sky);
+    this.backdrop = [mountains, sky];
 
     // Light in the air
     const pane = (m: ShaderMaterial, to: Scene) => {
@@ -733,29 +753,21 @@ export class View {
     this.u.uDot.value = Math.max(1, Math.round(ratio));
     this.air.setSize(Math.max(1, Math.round(width * ratio * AIR_SCALE)), Math.max(1, Math.round(height * ratio * AIR_SCALE)));
     const wide = width > height * 1.05;
-    const next = this.frame ? (this.sideOn ? GROUP_SIDE : GROUP) : this.sideOn ? (wide ? SIDE_LANDSCAPE : SIDE_PORTRAIT) : wide ? LANDSCAPE : PORTRAIT;
+    const next = this.frame ? GROUP : wide ? LANDSCAPE : PORTRAIT;
     if (next !== this.layout || !this.ground.geometry.index) {
       this.layout = next;
       this.anchorX = next.ax;
       this.anchorY = next.ay;
-      const near = 0.12, far = next.side ? 0.3 : 0.75;
-      // From the side the far bank ends in a ridge that runs along with the piste, so
-      // nothing that has been passed ever goes over it.
-      const roll = !next.side ? 1e3 : next.tall ? 9 : 5;
-      if (next.yaw > 0) this.u.uBanks.value.set(far, near, roll, -1);
-      else this.u.uBanks.value.set(near, far, roll, 1);
+      const near = 0.12, far = 0.75;
+      if (next.yaw > 0) this.u.uBanks.value.set(far, near);
+      else this.u.uBanks.value.set(near, far);
       this.cliff = null;
-      this.lift.lay(Math.sign(next.yaw));
+      this.lift.lay(next.yaw, next.tall);
+      this.hill.yaw = next.yaw;
       this.clearGhosts();
       this.buildGround();
       this.rebuildDecor();
     }
-  }
-
-  /** Seen from the side on a wide screen, the far edge of the piste is up as much as right. */
-  get steerSlant() {
-    const { side, tall, yaw, pitch } = this.layout;
-    return side && !tall ? (Math.sin(pitch) * -Math.sin(yaw)) / Math.cos(yaw) : 0;
   }
 
   /** Height of the shared picture, in metres. */
@@ -803,13 +815,6 @@ export class View {
     this.crowd.visible = (this.crowd.userData.shade as Mesh).visible = !isThin;
     for (const m of [this.decorTrees, this.stands, this.posts]) (m.userData.shade as Mesh).visible = !isThin;
     this.rebuildDecor();
-  }
-
-  /** The classic camera or the one from the side. */
-  setSideOn(on: boolean) {
-    if (on === this.sideOn) return;
-    this.sideOn = on;
-    this.resize(this.width, this.height, this.renderer.getPixelRatio());
   }
 
   private buildGround() {
@@ -887,8 +892,8 @@ export class View {
   }
 
   /**
-   * Seen from low and from the side a tree covers a good piece of the piste, so those
-   * that hide the skier or something to be avoided let it through.
+   * On a shared screen a tree can cover somebody, so those
+   * that hide a skier or something to be avoided let it through.
    */
   private thinTrees(poses: Pose[], sy: number, cy: number, tan: number, dt: number) {
     for (const e of this.pines) {
@@ -982,6 +987,8 @@ export class View {
     this.smoke.clear();
     this.powder.clear();
     this.wrecks.clear();
+    Object.assign(this.hill, { isOn: true, x: 0, z: 0, yaw: this.layout.yaw });
+    this.cloud = 2;
     this.skier.reset();
     this.rebuildDecor(false); // the ramps still there are those of the last run
   }
@@ -1029,8 +1036,7 @@ export class View {
   private bankY(off: number) {
     const e = Math.max(Math.abs(off) - HALF_WIDTH, 0);
     const b = this.u.uBanks.value;
-    const roll = b.w * off > 0 ? Math.max(e - b.z, 0) : 0;
-    return ((off < 0 ? b.x : b.y) * e * e) / (e + 5) - 0.16 * roll * roll;
+    return ((off < 0 ? b.x : b.y) * e * e) / (e + 5);
   }
 
   private decorRow(row: number) {
@@ -1084,11 +1090,6 @@ export class View {
           const { off } = this.house(n, nearSide);
           return off * side > 0 && Math.abs(village + h.at - s) < 4.4 && Math.abs(HALF_WIDTH + edge - Math.abs(off)) < 4;
         })) size = 0;
-        if (this.layout.side) {
-          // Behind the ridge nobody would see it, and in front it must not cover the piste.
-          if (!near && edge > this.u.uBanks.value.z + 1.5) size = 0;
-          if (near) size = Math.min(size, edge * 0.22);
-        }
         let off = side * (HALF_WIDTH + edge);
         // A small grove on the summit, right behind the start.
         if (row <= -3 && row >= -7 && k < 2) {
@@ -1120,9 +1121,9 @@ export class View {
 
   /** Where a house stands with this camera. Those on the near side must not cover the piste. */
   private house(k: number, nearSide: number) {
-    const h = HOUSES[k], side = -nearSide * h.side, { side: isSide, tall } = this.layout;
-    const more = h.side > 0 ? (isSide ? -1.2 : 0) : isSide ? 3.4 : tall ? 0 : 1.6;
-    return { off: side * (HALF_WIDTH + h.back + more), size: h.side < 0 && isSide && tall ? 0 : h.size };
+    const h = HOUSES[k], side = -nearSide * h.side;
+    const more = h.side > 0 || this.layout.tall ? 0 : 1.6;
+    return { off: side * (HALF_WIDTH + h.back + more), size: h.size };
   }
 
   /** A few people wait by every jump. */
@@ -1396,19 +1397,35 @@ export class View {
     while (beams < glsl.BEAMS) u.uBeamPower.value[beams++].x = 0;
   }
 
+  /** They stay where they are and grow as they come into view. */
+  private showWay(s: number) {
+    const { way, arrows } = this;
+    arrows.visible = way !== null;
+    if (!way) return;
+    const first = Math.ceil((s + 2.5) / ARROW_GAP);
+    for (let i = 0; i < ARROWS; i++) {
+      const z = (first + i) * ARROW_GAP, ahead = z - s, last = ARROWS * ARROW_GAP;
+      const size = smooth(Math.min((ahead - 2.5) / 2, (last - ahead) / 8, 1));
+      this.q.setFromAxisAngle(UP, Math.atan((way(z + 2) - way(z - 2)) / 4));
+      arrows.setMatrixAt(i, this.m.compose(this.v.set(way(z), 0, z), this.q, this.sc.setScalar(Math.max(0.001, size))));
+    }
+    arrows.instanceMatrix.needsUpdate = true;
+  }
+
   // --- Frame -----------------------------------------------------------------
 
   setShot(shot: Shot, now = false) {
     this.shot = shot;
     if (!now) return;
     this.zoom = this.zoomFor(shot);
-    this.ridge = shot === 'run' ? 0 : 1;
+    this.follow = this.isHome ? 0.5 : 1;
+    this.ridge = shot === 'run' && this.focus.z > HILL_GONE ? 0 : 1;
   }
 
   private get isHome() { return this.shot === 'home' || this.shot === 'lift'; }
 
   private zoomFor(shot: Shot) {
-    return shot === 'home' ? 0.7 : shot === 'lift' ? (this.layout.side ? 0.68 : 0.57) : shot === 'run' ? 1 : 0.74;
+    return shot === 'home' ? 0.7 : shot === 'lift' ? 0.57 : shot === 'run' ? 1 : 0.74;
   }
 
   /** dt drives motion (0 while paused); realDt drives the camera. */
@@ -1425,7 +1442,7 @@ export class View {
     if (!frame && dt > 0 && this.skier.crashT < 0 && this.shot === 'run') {
       if (p.grounded && !p.grind) this.spray(p, dt, powder);
       this.touchFlags(p);
-      this.tracks.update(p, powder);
+      this.tracks.update(p, powder, this.skier.isOnBoard);
     }
     // After a crash the rest of the mountain keeps going for a while.
     this.coastSpeed = this.skier.crashT >= 0 ? this.coastSpeed * Math.exp(-0.7 * dt) : p.speed;
@@ -1433,6 +1450,7 @@ export class View {
     this.lift.show(this.focus.z < 70);
     this.lift.update(dt);
     this.moveThings(p.s, dt);
+    this.showWay(p.s);
     this.joy = damp(this.joy, 0, 0.9, dt);
     u.uJoy.value.set(Math.min(1, this.joy), this.reducedMotion ? 0.12 : 1);
     this.puffs.update(dt);
@@ -1442,13 +1460,13 @@ export class View {
     this.sparks.update(dt);
 
     // Framing: enough slope ahead for the current speed, whatever the screen shape.
-    const upright = layout.tall, { side } = layout;
-    this.speed = damp(this.speed, this.shot === 'run' ? Math.max(p.speed, side ? 11 : 0) : 12, 1.5, realDt);
+    const upright = layout.tall;
+    this.speed = damp(this.speed, this.shot === 'run' ? p.speed : 12, 1.5, realDt);
     this.zoom = damp(this.zoom, this.zoomFor(this.shot), this.shot === 'home' ? 6 : 2.6, realDt);
     const calm = this.shot === 'run' ? 1 : 0;
     // The faster, the higher up the screen: more slope ahead without shrinking everything.
-    const fast = Math.min(1, Math.max(0, side ? (this.speed - 13) / 13 : (this.speed - 18) / 13));
-    const ay = layout.ay + (layout.side ? (layout.tall ? 0.1 : 0.14) : 0.16) * fast, ax = layout.ax * (1 + 0.3 * fast);
+    const fast = Math.min(1, Math.max(0, (this.speed - 18) / 13));
+    const ay = layout.ay + 0.16 * fast, ax = layout.ax * (1 + 0.3 * fast);
     this.push = damp(this.push, this.shot === 'run' && !this.reducedMotion ? this.rush : 0, 4, realDt);
     u.uRush.value = this.reducedMotion || !calm ? 0 : fast * 0.75 + this.push * 0.5;
     this.rushLines.visible = u.uRush.value > 0.02;
@@ -1459,29 +1477,31 @@ export class View {
     // It also turns with the piste, looking well ahead so that it does so slowly.
     const lane = Math.atan((centerX(p.s + 46) - centerX(p.s - 4)) / 50);
     this.laneYaw = damp(this.laneYaw, lane * (this.reducedMotion ? 0.4 : 0.55), this.reducedMotion ? 1.2 : 2.2, realDt);
-    const yaw = layout.yaw * (upright ? 1 - (side ? 0.5 : 0.55) * fast : 1) + this.laneYaw;
+    const yaw = layout.yaw * (upright ? 1 - 0.55 * fast : 1) + this.laneYaw;
     const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(layout.pitch), cp = Math.cos(layout.pitch);
     const fx = Math.abs(sy), fy = sp * cy + SLOPE * cp;
     const aspect = this.width / this.height;
-    const ahead = side ? 6 + this.speed : 21 + Math.max(0, this.speed - 11) * 0.62 + Math.max(0, this.speed - 22) * 0.2;
+    const ahead = 21 + Math.max(0, this.speed - 11) * 0.62 + Math.max(0, this.speed - 22) * 0.2;
     const full = Math.max(
       (ahead * fy * 2) / (1 + ay),
       (ahead * fx * 2) / ((1 + Math.abs(ax)) * aspect),
-      (layout.minW + (side && upright ? 3 * fast : 0)) / aspect,
+      layout.minW / aspect,
     );
     this.punch = damp(this.punch, 0, 5, realDt);
     this.closeUp = damp(this.closeUp, this.bigAir && !this.reducedMotion ? 1 : 0, 5, realDt);
     const body = frame ? this.focus : this.skier.group.position;
     // Mostly the piste, partly the skier: both rows of flags stay in the picture,
     // and on tall screens it leans towards where the piste goes next.
-    const cx = centerX(p.s), across = side ? (upright ? 0.8 : 0.6) : upright ? 0.42 : 0.72;
-    const next = calm && upright ? (centerX(p.s + 26) - cx - 26 * Math.tan(this.laneYaw)) * (side ? 0.42 : 0.32) : 0;
+    const cx = centerX(p.s), across = upright ? 0.42 : 0.72;
+    const next = calm && upright ? (centerX(p.s + 26) - cx - 26 * Math.tan(this.laneYaw)) * 0.32 : 0;
     this.lean = damp(this.lean, next, 3, realDt);
     this.hug = damp(this.hug, calm ? across : 1, 2.6, realDt);
     // The piste stays in the picture while the chairs come in from the side.
     const bodyX = this.shot === 'lift' ? Math.max(-4.2, Math.min(4.2, body.x)) : body.x;
     const targetX = cx + (bodyX - cx) * this.hug + this.lean;
-    const depth = this.skier.crashT >= 0 ? body.z : p.s;
+    // Whoever comes on the lift comes towards the camera, which goes only part of the way to meet them.
+    this.follow = damp(this.follow, this.isHome ? 0.5 : 1, 2.6, realDt);
+    const depth = this.skier.crashT >= 0 ? body.z : p.s < 0 ? p.s * this.follow : p.s;
     const rise0 = (x: number, s: number) => -SLOPE * s + 0.45 * (groundY(x, s) - lipY(x, s) + SLOPE * s) + 0.6;
     if (frame) this.focus.set(cx, rise0(cx, frame.at), frame.at);
     else this.focus.set(targetX, rise0(targetX, depth), depth);
@@ -1526,36 +1546,42 @@ export class View {
     // World uniforms
     u.uKnotAt.value = Math.floor(this.focus.z / BEND) - 7;
     for (let k = 0; k < glsl.KNOTS; k++) u.uKnots.value[k] = knot(u.uKnotAt.value + k);
-    u.uAway.value.set(-sy, -cy);
-    u.uGrid.value.set(CELL, Math.floor(this.focus.x / CELL), Math.floor(this.focus.z / CELL), 0);
+    // Two cells at a time: the triangles lean one way and the other in turn, and moving by
+    // one would turn every one of them over.
+    u.uGrid.value.set(CELL, 2 * Math.floor(this.focus.x / CELL / 2), 2 * Math.floor(this.focus.z / CELL / 2), 0);
     const start = layout.tall ? 3.5 : 3, strength = layout.tall ? 0.055 : 0.085;
     const rise = sp + cp * SLOPE * cy;
     const crest = start + rise / (2 * strength * cp);
-    this.ridge = damp(this.ridge, this.shot === 'run' || this.shot === 'crash' ? 0 : 1, this.shot === 'run' ? 2.4 : 1.6, realDt);
-    if (this.shot === 'run' && this.ridge < 0.004) this.ridge = 0;
-    const ridge = this.ridge;
-    u.uRidge.value = ridge;
-    u.uMistBand.value.set(layout.tall ? 0.8 : 0.74, side ? 0 : (1 - ridge) * this.mist);
-    u.uBend.value.set(start, strength * ridge, 15, crest - start + 1.5);
-    const crestH = crest * rise - cp * strength * (crest - start) * (crest - start);
-    // The backdrop is far away: it does not grow with the camera zoom.
-    const far = frame ? H * 1.2 : layout.tall ? full : full * (side ? 1.7 - 0.5 * (1 - ridge) : 1.7);
-    let horizon = this.anchorY + (2 * crestH) / H, slant = 0;
-    u.uFog.value.set(1, 0);
-    if (side) {
-      // During a run there is no crest: on tall screens the slope dissolves into the mist
-      // before the top, so what has been passed goes up and fades and never comes back down.
-      const top = layout.tall ? 0.66 : 0.34;
-      horizon += (top - horizon) * (1 - ridge);
-      if (layout.tall) {
-        const reach = ((top - this.anchorY) * H) / (2 * rise);
-        u.uFog.value.set(reach * 0.45 + ridge * 40, reach + ridge * 60);
-        slant = SLOPE * sy * cp * aspect * (1 - ridge);
+    const { hill } = this;
+    if (hill.isOn && this.shot === 'run' && Math.abs(this.focus.z - hill.z) > HILL_GONE) hill.isOn = false;
+    if (!hill.isOn && this.cloud === 2 && (this.shot === 'over' || this.shot === 'home')) this.cloud = 0;
+    if (this.cloud < 2) {
+      this.cloud = Math.min(this.cloud + realDt / (this.cloud < 1 ? 0.4 : 0.9), hill.isOn ? 2 : 1);
+      if (this.cloud === 1) {
+        Object.assign(hill, { isOn: true, x: this.focus.x, z: this.focus.z, yaw });
+        this.ridge = 1;
       }
     }
-    u.uView.value.set(far * aspect, far, horizon, slant);
+    this.ridge = damp(this.ridge, this.shot === 'run' || !hill.isOn ? 0 : 1, 1.6, realDt);
+    for (const mesh of this.backdrop) mesh.visible = hill.isOn;
+    u.uRidge.value = hill.isOn ? 1 : 0;
+    u.uMistBand.value.set(layout.tall ? 0.8 : 0.74, (1 - this.ridge) * this.mist);
+    u.uHill.value.set(hill.x, hill.z);
+    u.uAway.value.set(-Math.sin(hill.yaw), -Math.cos(hill.yaw));
+    u.uBend.value.set(start, hill.isOn ? strength : 0, 15, crest - start + 1.5);
+    const crestH = crest * rise - cp * strength * (crest - start) * (crest - start);
+    // The cloud hides everything from where the hill begins to bend.
+    const height = (up: number) => (1 + this.anchorY + (2 * up) / H) / 2, from = height(start * rise);
+    u.uCloud.value.set(from - 0.08, from + (height(crestH) - from) * 0.5, smooth(1 - Math.abs(this.cloud - 1)));
+    // How far up the picture the place of the hill is by now.
+    const hx = hill.x - this.focus.x, hz = hill.z - this.focus.z, climbed = -(hx * sy + hz * cy) * sp - SLOPE * hz * cp;
+    // The backdrop is far away: it does not grow with the camera zoom.
+    const far = frame ? H * 1.2 : layout.tall ? full : full * 1.7;
+    // And it rises more slowly than the hill, which hides it little by little on the way down.
+    const horizon = this.anchorY + (2 * (crestH + 0.6 * climbed)) / H;
+    u.uView.value.set(far * aspect, far, horizon);
     u.uDisc.value.set(pal.sunX * Math.min(1.6, aspect * 2.1), pal.sunY * (full / 34) * (layout.tall ? 1 : 1.25) + 0.3, pal.sunSize);
-    u.uScroll.value = p.s * 0.02;
+    u.uScroll.value = p.s * 0.02 - this.laneYaw * 14;
     u.uNight.value = pal.night;
     u.uLamp.value.set(body.x - this.focus.x, body.z - this.focus.z, smooth(pal.night));
     // Light direction is authored in camera terms, turn it into world space.
@@ -1570,7 +1596,7 @@ export class View {
 
     const cliff = nextCliff(this.focus.z - (frame ? 40 : 50));
     if (cliff !== this.cliff) this.placeCliff(cliff);
-    if (side || frame) this.thinTrees(frame?.poses ?? [p], sy, cy, sp / cp, realDt);
+    if (frame) this.thinTrees(frame.poses, sy, cy, sp / cp, realDt);
     this.fillDecor();
     this.lightAir(p, sy, cy, sp, cp);
     if (this.veil.visible) {
@@ -1589,37 +1615,44 @@ export class View {
   }
 }
 
-/** Three ranges of flat peaks, each with a lit side, a dark side and a snow cap. */
+/**
+ * Ranges of flat peaks, each with a lit side, a dark side and, up high, a snow cap. The ones
+ * below the horizon go down into the valley, each hiding the misty feet of the one behind.
+ */
 function mountainGeometry() {
   const r = mulberry(21);
   const pos: number[] = [], peak: number[] = [];
-  const tri = (cx: number, layer: number, tone: number, ...p: number[]) => {
-    for (let i = 0; i < 6; i += 2) {
-      pos.push(p[i], p[i + 1], 0);
-      peak.push(cx, layer, tone);
-    }
-  };
-  const ranges: [number, number, number, number][] = [[9, 4.4, 2.6, 5.6], [11, 2.7, 1.9, 4.2], [16, 1.2, 1.2, 2.9]];
-  ranges.forEach(([n, base, vary, half], layer) => {
+  // How many, how high, how much that varies, half their width, where they end and where their mist does.
+  const ranges: [count: number, base: number, vary: number, half: number, foot: number, mist: number][] = [
+    [18, 4.4, 2.6, 5.6, -4, -2.4], [22, 2.7, 1.9, 4.2, -4, -2.4], [32, 1.2, 1.2, 2.9, -4, -2.4],
+    [26, -1.1, 1.5, 7, -8, -5.6], [22, -3.9, 1.8, 9, -12, -9], [18, -7.4, 2.2, 12, -18, -14], [16, -12.5, 2.6, 15, -30, -22],
+  ];
+  ranges.forEach(([n, base, vary, half, foot, mist], layer) => {
+    const tri = (cx: number, tone: number, ...p: number[]) => {
+      for (let i = 0; i < 6; i += 2) {
+        pos.push(p[i], p[i + 1], 0);
+        peak.push(cx, layer, tone, mist);
+      }
+    };
     for (let i = 0; i < n; i++) {
-      const cx = ((i + 0.2 + r() * 0.6) / n) * 72;
-      const h = base + r() * vary, w = half * (0.8 + r() * 0.5), lean = (r() - 0.5) * 1.2, foot = -4;
-      const L = -w * (1 + 4 / h), R = w * (1 + 4 / h), kink = lean + (r() - 0.3) * w * 0.35;
-      tri(cx, layer, 1, L, foot, lean, h, kink, foot);
-      tri(cx, layer, 0, kink, foot, lean, h, R, foot);
+      const cx = ((i + 0.2 + r() * 0.6) / n) * glsl.RANGES_WIDE;
+      const h = base + r() * vary, w = half * (0.8 + r() * 0.5), lean = (r() - 0.5) * 1.2;
+      const wide = layer < 3 ? w * (1 - foot / h) : w * 1.25, L = -wide, R = wide, kink = lean + (r() - 0.3) * w * 0.35;
+      tri(cx, 1, L, foot, lean, h, kink, foot);
+      tri(cx, 0, kink, foot, lean, h, R, foot);
       if (layer > 1) continue;
       const c = 0.3 + r() * 0.14;
       const at = (x: number, t: number) => lean + (x - lean) * t * (h / (h - foot));
       const yl = h - h * c, yr = h - h * c * 0.8, ym = h - h * c * 1.35;
       const xl = at(L, c), xr = at(R, c * 0.8), xm = at(kink, c * 1.35);
-      tri(cx, layer, 2, xl, yl, lean, h, (xl + xm) / 2, (yl + ym) / 2 + h * 0.08);
-      tri(cx, layer, 2, (xl + xm) / 2, (yl + ym) / 2 + h * 0.08, lean, h, xm, ym);
-      tri(cx, layer, 1, xm, ym, lean, h, (xm + xr) / 2, (ym + yr) / 2 + h * 0.1);
-      tri(cx, layer, 1, (xm + xr) / 2, (ym + yr) / 2 + h * 0.1, lean, h, xr, yr);
+      tri(cx, 2, xl, yl, lean, h, (xl + xm) / 2, (yl + ym) / 2 + h * 0.08);
+      tri(cx, 2, (xl + xm) / 2, (yl + ym) / 2 + h * 0.08, lean, h, xm, ym);
+      tri(cx, 1, xm, ym, lean, h, (xm + xr) / 2, (ym + yr) / 2 + h * 0.1);
+      tri(cx, 1, (xm + xr) / 2, (ym + yr) / 2 + h * 0.1, lean, h, xr, yr);
     }
   });
   const g = new BufferGeometry();
   g.setAttribute('position', new BufferAttribute(new Float32Array(pos), 3));
-  g.setAttribute('aPeak', new BufferAttribute(new Float32Array(peak), 3));
+  g.setAttribute('aPeak', new BufferAttribute(new Float32Array(peak), 4));
   return g;
 }

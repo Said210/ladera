@@ -23,7 +23,7 @@ float gaps(vec2 p) {
 
 /** Same terrain as groundY() in sim.ts, plus the banks outside the piste. */
 export const GROUND_GLSL = /* glsl */ `
-uniform vec4 uBanks; // bank rise at -x, at +x, where the far bank rolls over, on which side
+uniform vec2 uBanks; // bank rise at -x, at +x
 uniform vec4 uCliff; // s of the edge, drop, and the part of the piste it takes
 float lipY(float off, float s) {
   float u = 1.0 - (uCliff.x - s) / ${f(CLIFF_RISE)};
@@ -40,8 +40,7 @@ float centerX(float s) {
 }
 float bankY(float off) {
   float e = max(abs(off) - ${f(HALF_WIDTH)}, 0.0);
-  float roll = uBanks.w * off > 0.0 ? max(e - uBanks.z, 0.0) : 0.0;
-  return (off < 0.0 ? uBanks.x : uBanks.y) * e * e / (e + 5.0) - 0.16 * roll * roll;
+  return (off < 0.0 ? uBanks.x : uBanks.y) * e * e / (e + 5.0);
 }
 float groundY(vec2 p) {
   return -${f(SLOPE)} * p.y + 1.1 * sin(p.y * 0.052) + 0.32 * sin(p.y * 0.13 + p.x * 0.11)
@@ -49,28 +48,25 @@ float groundY(vec2 p) {
 }`;
 
 /**
- * On the start and end screens the hill curves away behind the skier, which opens
- * the sky at the top. During a run the ridge flattens out and the slope goes on.
+ * At the start and on the end screen the hill curves away behind a place, which opens
+ * the sky at the top. It is part of the land: the camera moves on and it stays there.
  */
 const BEND_GLSL = /* glsl */ `
 uniform vec3 uFocus;
+uniform vec2 uHill;
 uniform vec2 uAway;
 uniform vec4 uBend; // start, strength, haze distance, crest
-float awayFrom(vec3 w) { return dot(w.xz - uFocus.xz, uAway); }
-vec3 bend(vec3 w) {
-  float d = max(awayFrom(w) - uBend.x, 0.0);
+float awayFrom(vec3 w) { return dot(w.xz - uHill, uAway); }
+/** at: whose place counts. Things that stand on the hill go down as a whole, or they would lose their shape. */
+vec3 bend(vec3 w, vec3 at) {
+  float d = max(awayFrom(at) - uBend.x, 0.0);
   float past = max(d - uBend.w, 0.0); // beyond the crest, drop out of sight quickly
   w.y -= uBend.y * d * d + 2.2 * uBend.y * past * past;
   return w;
 }
+vec3 bend(vec3 w) { return bend(w, w); }
 uniform float uRidge;
-uniform vec2 uFog; // seen from the side: where the slope dissolves into the mist
-// lift: how much the snow is raised here, so that the edge of a cliff does not stick out of the mist.
-float hazeOn(vec3 w, float lift) {
-  float a = awayFrom(w) + step(uFog.x, uFog.y) * 1.4 * lift;
-  return max(uRidge * smoothstep(uBend.x, uBend.x + uBend.z, a), 2.0 * smoothstep(uFog.x, uFog.y, a) * step(uFog.x, uFog.y));
-}
-float hazeAt(vec3 w) { return hazeOn(w, 0.0); }`;
+float hazeAt(vec3 w) { return uRidge * smoothstep(uBend.x, uBend.x + uBend.z, awayFrom(w)); }`;
 
 const WORLD_GLSL = /* glsl */ `
 #ifdef SWAY
@@ -145,21 +141,23 @@ vec4 toWorld(vec3 p, out vec3 origin) {
   return w;
 }`;
 
-const TINT_GLSL = /* glsl */ `
-uniform vec3 uHaze;
-uniform vec3 uDepth;
+/** A cloud over the top of the picture, land and sky alike, while the view behind it changes. */
+const CLOUD_GLSL = /* glsl */ `
 uniform float uScreenH;
 uniform vec3 uMist;
+uniform vec3 uCloud; // from which height it is seen and hides everything (0..1 of the screen), how much there is
+vec3 cloud(vec3 c) { return mix(c, uMist, uCloud.z * smoothstep(uCloud.x, uCloud.y, gl_FragCoord.y / uScreenH)); }`;
+
+const TINT_GLSL = /* glsl */ `
+${CLOUD_GLSL}
+uniform vec3 uHaze;
+uniform vec3 uDepth;
 uniform vec2 uMistBand; // where it starts (0..1 of the screen height), strength
-uniform vec3 uSkyLow;
 vec3 atmosphere(vec3 c, float haze) {
-  // Values above 1 only come from the mist: past it there is sky.
-  if (haze > 1.99) discard;
   float up = gl_FragCoord.y / uScreenH, low = 1.0 - up;
   c = mix(c, uDepth, 0.3 * low * low);
-  c = mix(c, uHaze, min(haze, 1.0) * 0.72);
-  c = mix(c, uSkyLow, clamp(haze - 1.0, 0.0, 1.0));
-  return mix(c, uMist, uMistBand.y * smoothstep(uMistBand.x, 1.0, up));
+  c = mix(c, uHaze, haze * 0.72);
+  return cloud(mix(c, uMist, uMistBand.y * smoothstep(uMistBand.x, 1.0, up)));
 }`;
 
 /** Colours decided per instance: gates alternate, people dress as they like. */
@@ -240,7 +238,10 @@ void main() {
   vGlow = col.a;
   vHaze = hazeAt(w.xyz);
   vGlowPos = w.xz - uFocus.xz;
-  gl_Position = projectionMatrix * viewMatrix * vec4(bend(w.xyz), 1.0);
+  #ifdef LONG
+    origin = w.xyz; // it follows the snow, or goes on into the next piece
+  #endif
+  gl_Position = projectionMatrix * viewMatrix * vec4(bend(w.xyz, origin), 1.0);
   #ifdef DRAPE
     gl_Position.z -= 0.0012;
   #endif
@@ -274,6 +275,7 @@ ${TINT_GLSL}
   uniform sampler2D uSnowMap;
   uniform vec3 uEye; // towards the camera
   uniform vec3 uSkyTop;
+  uniform vec3 uSkyLow;
   uniform vec3 uSunCol;
   uniform vec3 uSnowLit;
   uniform vec3 uSnowShade;
@@ -325,7 +327,11 @@ void main() {
       if (order < vGhost * 0.5) discard;
     }
   #endif
-  float alpha = 1.0;
+  #ifdef FAINT
+    float alpha = 0.42;
+  #else
+    float alpha = 1.0;
+  #endif
   float l = dot(normalize(vN), uSunDir);
   vec3 base = vCol;
   #ifdef MAP
@@ -340,7 +346,7 @@ void main() {
     c = solid.rgb + solid.rgb * vec3(1.0, 0.86, 0.6) * uLamp.z * 1.3 * exp(-dot(q, q) * 0.03);
     alpha = solid.a;
   #endif
-  gl_FragColor = vec4(atmosphere(c, max(vHaze * (1.0 - 0.6 * vGlow), 2.0 * (vHaze - 1.0))), alpha);
+  gl_FragColor = vec4(atmosphere(c, vHaze * (1.0 - 0.6 * vGlow)), alpha);
 }`;
 
 /** Flattens any object onto the terrain, away from the sun. */
@@ -357,7 +363,7 @@ void main() {
   float h = max(w.y - groundY(w.xz), 0.0);
   w.xz -= uSunDir.xz / uSunDir.y * h;
   w.y = groundY(w.xz) + 0.06;
-  vHaze = hazeOn(w, lipY(w.x - centerX(w.z), w.z));
+  vHaze = hazeAt(w);
   gl_Position = projectionMatrix * viewMatrix * vec4(bend(w), 1.0);
   gl_Position.z -= 0.0022;
 }`;
@@ -397,7 +403,7 @@ void main() {
   vec3 w = vec3(p.x, groundY(p) + (c - 0.5) * rough, p.y);
   vRel = w - uFocus;
   vTex = p;
-  vHaze = hazeOn(w, lipY(vOff, p.y));
+  vHaze = hazeAt(w);
   gl_Position = projectionMatrix * viewMatrix * vec4(bend(w), 1.0);
 }`;
 
@@ -538,7 +544,7 @@ varying vec2 vNdc;
 void main() { vNdc = position.xy; gl_Position = vec4(position.xy, 0.9999, 1.0); }`;
 
 export const skyFragment = /* glsl */ `
-uniform vec4 uView; // width, height, horizon ndc y, its slant
+uniform vec3 uView; // width, height, horizon ndc y
 uniform vec3 uSkyTop;
 uniform vec3 uSkyLow;
 uniform vec3 uSunCol;
@@ -547,6 +553,7 @@ uniform float uNight;
 uniform float uTime;
 uniform float uScroll;
 varying vec2 vNdc;
+${CLOUD_GLSL}
 float hash(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
   q += dot(q, q.yzx + 33.33);
@@ -554,15 +561,9 @@ float hash(vec2 p) {
 }
 float noise1(float x) { float i = floor(x), u = fract(x); u = u * u * (3.0 - 2.0 * u); return mix(hash(vec2(i, 3.0)), hash(vec2(i + 1.0, 3.0)), u); }
 void main() {
-  vec2 p = vec2(vNdc.x * uView.x, (vNdc.y - uView.z - uView.w * vNdc.x) * uView.y) * 0.5;
+  vec2 p = vec2(vNdc.x * uView.x, (vNdc.y - uView.z) * uView.y) * 0.5;
   float up = clamp(p.y / 8.0, 0.0, 1.0);
   vec3 c = mix(uSkyLow, uSkyTop, pow(up, 0.75));
-  // A sea of clouds fills the valley, for the camera that looks across it.
-  for (int i = 0; i < 4; i++) {
-    float k = float(i), x = p.x * (0.3 - 0.045 * k) + uScroll * (0.3 + 0.22 * k) + k * 11.0;
-    float top = -1.6 - 2.1 * k + 1.1 * noise1(x) + 0.45 * noise1(x * 2.7);
-    c = mix(c, mix(uSkyLow, uSkyTop, 0.09 + 0.07 * k), smoothstep(top + 0.05, top - 0.05, p.y) * (0.35 + 0.65 * smoothstep(top - 2.6, top, p.y)));
-  }
   float r = length(p - uDisc.xy);
   c += (uSunCol - c) * 0.55 * exp(-r * 0.75) * (1.0 - 0.6 * uNight);
   c = mix(c, uSunCol, smoothstep(uDisc.z + 0.05, uDisc.z - 0.05, r));
@@ -581,24 +582,28 @@ void main() {
       c += mix(vec3(0.28, 0.98, 0.6), vec3(0.2, 0.62, 0.86), clamp((p.y - base) * 0.35 + k * 0.3, 0.0, 1.0)) * a * uNight * 0.62;
     }
   }
-  gl_FragColor = vec4(c, 1.0);
+  gl_FragColor = vec4(cloud(c), 1.0);
 }`;
 
-/** Flat peaks drawn in screen space, in metres relative to the horizon. */
+/**
+ * Flat peaks drawn in screen space, in metres relative to the horizon. Lower ranges stand
+ * closer and in front, down to the bottom of the valley, so that there is always land behind the hill.
+ */
+export const RANGES_WIDE = 144;
 export const mountainVertex = /* glsl */ `
-attribute vec3 aPeak; // peak centre x, layer 0..2, face tone
-uniform vec4 uView;
+attribute vec4 aPeak; // peak centre x, layer 0..5, face tone, where its mist begins
+uniform vec3 uView;
 uniform float uScroll;
 varying float vTone;
 varying float vLayer;
 varying float vY;
 void main() {
-  float span = 72.0;
-  float cx = mod(aPeak.x - uScroll * (0.25 + aPeak.y * 0.35), span) - span * 0.5;
+  float span = ${f(RANGES_WIDE)};
+  float cx = mod(aPeak.x - uScroll * (0.25 + aPeak.y * 0.3), span) - span * 0.5;
   vec2 p = vec2(cx + position.x, position.y);
   vTone = aPeak.z;
   vLayer = aPeak.y;
-  vY = p.y - uView.w * p.x;
+  vY = p.y - aPeak.w;
   gl_Position = vec4(p.x * 2.0 / uView.x, uView.z + p.y * 2.0 / uView.y, 0.9998 - aPeak.y * 0.0001, 1.0);
 }`;
 
@@ -610,11 +615,14 @@ uniform vec3 uSkyLow;
 varying float vTone;
 varying float vLayer;
 varying float vY;
+${CLOUD_GLSL}
 void main() {
-  vec3 base = mix(uMtnFar, uMtnNear, vLayer * 0.5);
+  vec3 base = mix(uMtnFar, uMtnNear, min(vLayer * 0.5, 1.0));
+  // The closer ones are deeper in colour.
+  base *= 1.0 - 0.07 * max(vLayer - 2.0, 0.0);
   vec3 c = vTone > 1.5 ? mix(base, uSnowLit, 0.62) : vTone > 0.5 ? mix(base, uSnowLit, 0.16) : base * 0.93;
-  c = mix(uSkyLow, c, smoothstep(-2.4, 2.6 - vLayer * 0.6, vY));
-  gl_FragColor = vec4(c, 1.0);
+  c = mix(uSkyLow, c, smoothstep(0.0, 5.0 - min(vLayer, 2.0) * 0.6, vY) * (1.0 - 0.09 * max(vLayer - 2.0, 0.0)));
+  gl_FragColor = vec4(cloud(c), 1.0);
 }`;
 
 /** Thin lines of blown snow that only show at speed. */
@@ -693,7 +701,7 @@ uniform vec3 uUp;
 uniform vec2 uAway;
 uniform vec4 uBend;
 uniform float uRidge;
-uniform vec2 uFog;
+uniform vec2 uHill;
 uniform vec3 uSunCol;
 uniform vec3 uShadow;
 uniform float uNight;
@@ -724,9 +732,8 @@ void main() {
   dust = texture2D(uSnowMap, low / 13.0 + vec2(uTime * 0.06, -uTime * 0.02)).b * 0.6 + texture2D(uSnowMap, low.yx / 5.0 - uTime * 0.05).b * 0.4;
   lit *= (0.55 + 0.9 * dust) / float(STEPS);
   dim /= float(STEPS);
-  float away = dot(foot.xz, uAway);
-  float here = (1.0 - uRidge * smoothstep(uBend.x, uBend.x + uBend.z * 0.7, away))
-    * (1.0 - step(uFog.x, uFog.y) * smoothstep(uFog.x * 0.7, uFog.y, away));
+  float away = dot(foot.xz + uFocus.xz - uHill, uAway);
+  float here = 1.0 - uRidge * smoothstep(uBend.x, uBend.x + uBend.z * 0.7, away);
   float bright = uShafts * here * lit * 0.72, dark = uShafts * here * dim * 0.15 * (1.0 - 0.5 * uNight);
   vec3 sunny = mix(uSunCol, vec3(0.5, 1.0, 0.82), uNight * 0.7);
   // Colour already multiplied by how much it covers.

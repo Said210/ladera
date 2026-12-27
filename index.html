@@ -49,6 +49,15 @@
   <p id="cut" role="status"></p>
   <div id="done" role="status"><b id="done-title"></b><span id="done-time"></span><small id="done-wait"></small></div>
   <div id="pops" aria-hidden="true"></div>
+  <div id="guide" role="status">
+    <div class="gesture" aria-hidden="true">
+      <svg class="phone" viewBox="0 0 64 64"><rect x="17" y="5" width="30" height="54" rx="7"/><path d="M28 53h8"/></svg>
+      <i class="way"></i>
+      <svg class="hand" viewBox="0 0 64 64"><circle class="ring" cx="27" cy="15" r="12"/><path d="M22 15q0-5 5-5t5 5v16l14 4q6 2 5 8l-2 11q-1 6-7 6H30q-4 0-7-4L12 43q-3-4 0-6t7 1l3 3z"/></svg>
+      <b class="key left">←</b><b class="key right">→</b><b class="key space">espacio</b>
+    </div>
+    <p></p>
+  </div>
   <p id="toast" role="status"></p>
 
   <button id="top" type="button">Top 5</button>
@@ -75,6 +84,10 @@
       <p id="home-best"></p>
       <button id="play" class="go" type="button">Bajar</button>
       <button id="friends" class="soft" type="button">Con amigos</button>
+      <div class="control gear" role="group" aria-label="Con qué bajas">
+        <button type="button" data-gear="skis">Esquís</button>
+        <button type="button" data-gear="board">Snowboard</button>
+      </div>
       <p class="how" id="how"></p>
     </div>
   </main>
@@ -89,11 +102,11 @@
   <section id="settings" class="sheet" aria-label="Ajustes">
     <div class="actions">
       <h2>Ajustes</h2>
-      <div class="option">
-        <span id="opt-camera">Cámara</span>
-        <div class="control" role="group" aria-labelledby="opt-camera">
-          <button type="button" data-camera="clasica">Clásica</button>
-          <button type="button" data-camera="lado">De lado</button>
+      <div class="option gear">
+        <span id="opt-gear">Equipo</span>
+        <div class="control" role="group" aria-labelledby="opt-gear">
+          <button type="button" data-gear="skis">Esquís</button>
+          <button type="button" data-gear="board">Snowboard</button>
         </div>
       </div>
       <div class="option tilting">
@@ -116,6 +129,10 @@
           <button type="button" data-snow="on">Sí</button>
           <button type="button" data-snow="off">No</button>
         </div>
+      </div>
+      <div class="option practice">
+        <span id="opt-practice">Práctica</span>
+        <button id="practise" class="soft" type="button">Repasar controles</button>
       </div>
       <button id="settings-close" class="go" type="button">Listo</button>
     </div>
