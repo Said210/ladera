@@ -1,6 +1,10 @@
 // Plays many runs without graphics to show that the course is always passable
 // and that difficulty is reasonable. Run with: npm test
-import { Sim, Kind, SKIER_R, STEP, HALF_WIDTH, centerSlope, centerX, cruiseSpeed, lineAt, moverAt, mulberry, nextCliff, type Ent } from '../src/sim';
+// The parts do not depend on each other, so they run side by side. For fewer seeds or
+// a single part: npm test -- 60, npm test -- 300 races
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { Sim, Kind, isLine, SKIER_R, STEP, HALF_WIDTH, centerSlope, centerX, cruiseSpeed, lineAt, moverAt, mulberry, nextCliff, type Ent } from '../src/sim';
 
 type Bot = (sim: Sim, live: Set<Ent>) => number;
 type MakeBot = (nodes: number[][], rand: () => number) => Bot;
@@ -8,6 +12,24 @@ interface Result { smashed: number; tricks: number; wobbles: number; dist: numbe
 
 const SEEDS = Number(process.argv[2] ?? 300);
 const MAX_DIST = 8000;
+const PARTS = ['line', 'same', 'safe', 'fast', 'tricks', 'rails', 'crowd', 'regular', 'regular-hops', 'regular-spam', 'expert', 'expert-hops', 'expert-spam', 'races', 'screen'] as const;
+const PART = process.argv[3] as (typeof PARTS)[number] | undefined;
+if (!PART) {
+  const codes = await Promise.all(PARTS.map((part) => new Promise<number>((done) => {
+    const began = performance.now();
+    let said = '';
+    const child = spawn(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), String(SEEDS), part]);
+    child.stdout.on('data', (text) => { said += text; });
+    child.stderr.on('data', (text) => { said += text; });
+    child.on('close', (code) => { console.log(`--- ${part}, ${((performance.now() - began) / 1000).toFixed(0)} s\n${said.trimEnd()}`); done(code ?? 1); });
+  })));
+  console.log(codes.some(Boolean) ? 'FAIL' : 'OK: every seed is passable');
+  process.exit(codes.some(Boolean) ? 1 : 0);
+}
+if (!PARTS.includes(PART)) throw new Error(`No such part: ${PART}. There are ${PARTS.join(', ')}`);
+/** What went wrong in this part. */
+const wrong: string[] = [];
+const expect = (isRight: boolean, what: string) => { if (!isRight) wrong.push(what); };
 
 function play(seed: number, makeBot: MakeBot, maxDist = MAX_DIST): Result {
   const live = new Set<Ent>();
@@ -33,7 +55,7 @@ function play(seed: number, makeBot: MakeBot, maxDist = MAX_DIST): Result {
 
 /** What there is to hit, as circles: a fence at an angle is a row of them. */
 function* solids(e: Ent): Generator<[x: number, s: number, r: number, hw: number]> {
-  if (e.kind !== Kind.Fence) yield [e.x, e.s, e.r, e.hw];
+  if (!isLine(e.kind)) yield [e.x, e.s, e.r, e.hw];
   else for (const k of [-1, -0.5, 0, 0.5, 1]) yield [e.x + k * e.hw * Math.cos(e.turn), e.s + k * e.hw * Math.sin(e.turn), e.r, 0];
 }
 
@@ -190,7 +212,7 @@ const spam = (make: MakeBot): MakeBot => (nodes, rand) => {
 
 const most = { ratio: 0, peak: 0 };
 const pct = (v: number[], p: number) => [...v].sort((a, b) => a - b)[Math.min(v.length - 1, Math.floor(v.length * p))];
-const NAMES = ['pino', 'tronco', 'cerca', 'bola', 'pisanieves'];
+const NAMES = ['pino', 'tronco', 'cerca', 'riel', 'bola', 'pisanieves'];
 
 function report(name: string, results: Result[]) {
   const d = results.map((r) => r.dist), t = results.map((r) => r.time);
@@ -204,33 +226,36 @@ function report(name: string, results: Result[]) {
 }
 
 // 1. Geometry: no obstacle may touch the safe line, on any seed, with openings of either width.
-let tightest = Infinity, checked = 0;
-for (const isWide of [false, true]) for (let seed = 1; seed <= SEEDS; seed++) {
-  const nodes: number[][] = [], obstacles: number[][] = [];
-  const sim = new Sim({
-    spawn: (e) => { if (e.kind < Kind.Snowman && !e.pace) obstacles.push(...solids(e)); },
-    despawn() {}, event() {},
-  });
-  sim.isWide = isWide;
-  sim.tracePath((s, x) => nodes.push([s, x]));
-  sim.reset(seed);
-  while (sim.s < 3000) { sim.s += 20; sim.ps = sim.s; sim.x = 1e4; sim.step(0); }
-  let i = 0;
-  for (const [x, s, r, hw] of obstacles.sort((a, b) => a[1] - b[1])) {
-    checked++;
-    while (i < nodes.length - 2 && nodes[i + 1][0] < s - 6) i++;
-    for (let k = i; k < Math.min(nodes.length - 1, i + 6); k++) {
-      const [s0, x0] = nodes[k], [s1, x1] = nodes[k + 1];
-      for (let j = 0; j <= 20; j++) {
-        const ps = s0 + ((s1 - s0) * j) / 20;
-        const px = centerX(ps) + mix(x0 - centerX(s0), x1 - centerX(s1), j / 20);
-        const gap = Math.hypot(Math.max(0, Math.abs(px - x) - hw), ps - s) - r - SKIER_R;
-        if (gap < tightest) tightest = gap;
+if (PART === 'line') {
+  let tightest = Infinity, checked = 0;
+  for (const isWide of [false, true]) for (let seed = 1; seed <= SEEDS; seed++) {
+    const nodes: number[][] = [], obstacles: number[][] = [];
+    const sim = new Sim({
+      spawn: (e) => { if (e.kind < Kind.Snowman && !e.pace) obstacles.push(...solids(e)); },
+      despawn() {}, event() {},
+    });
+    sim.isWide = isWide;
+    sim.tracePath((s, x) => nodes.push([s, x]));
+    sim.reset(seed);
+    while (sim.s < 3000) { sim.s += 20; sim.ps = sim.s; sim.x = 1e4; sim.step(0); }
+    let i = 0;
+    for (const [x, s, r, hw] of obstacles.sort((a, b) => a[1] - b[1])) {
+      checked++;
+      while (i < nodes.length - 2 && nodes[i + 1][0] < s - 6) i++;
+      for (let k = i; k < Math.min(nodes.length - 1, i + 6); k++) {
+        const [s0, x0] = nodes[k], [s1, x1] = nodes[k + 1];
+        for (let j = 0; j <= 20; j++) {
+          const ps = s0 + ((s1 - s0) * j) / 20;
+          const px = centerX(ps) + mix(x0 - centerX(s0), x1 - centerX(s1), j / 20);
+          const gap = Math.hypot(Math.max(0, Math.abs(px - x) - hw), ps - s) - r - SKIER_R;
+          if (gap < tightest) tightest = gap;
+        }
       }
     }
   }
+  console.log(`Safe line: ${checked} obstacles on ${SEEDS} seeds x 3 km, tightest free margin ${tightest.toFixed(2)} m`);
+  expect(tightest > 0, 'something stands on the safe line');
 }
-console.log(`Safe line: ${checked} obstacles on ${SEEDS} seeds x 3 km, tightest free margin ${tightest.toFixed(2)} m`);
 
 // 2. Same seed, same course: whatever the speed, the steering or the tricks.
 function layout(seed: number, makeBot: MakeBot, hurry: boolean) {
@@ -249,15 +274,18 @@ function layout(seed: number, makeBot: MakeBot, hurry: boolean) {
   }
   return seen;
 }
-let unequal = 0;
-for (let seed = 1; seed <= 20; seed++) {
-  const base = layout(seed, follower, false);
-  for (const other of [layout(seed, follower, true), layout(seed, sensible(follower), false), layout(seed, spam(person(0.28, 0.45, 0.12)), false)]) {
-    const n = Math.min(base.length, other.length);
-    if (n < 5 || base.slice(0, n).join('|') !== other.slice(0, n).join('|')) unequal++;
+if (PART === 'same') {
+  let unequal = 0;
+  for (let seed = 1; seed <= 20; seed++) {
+    const base = layout(seed, follower, false);
+    for (const other of [layout(seed, follower, true), layout(seed, sensible(follower), false), layout(seed, spam(person(0.28, 0.45, 0.12)), false)]) {
+      const n = Math.min(base.length, other.length);
+      if (n < 5 || base.slice(0, n).join('|') !== other.slice(0, n).join('|')) unequal++;
+    }
   }
+  console.log(`Same seed at other speeds and with tricks: ${unequal ? `${unequal} courses differ` : 'identical courses'}`);
+  expect(!unequal, 'the same seed gives different courses');
 }
-console.log(`Same seed at other speeds and with tricks: ${unequal ? `${unequal} courses differ` : 'identical courses'}`);
 
 // 3. Physics and difficulty.
 const run = (name: string, bot: MakeBot, max?: number) => {
@@ -269,100 +297,160 @@ const run = (name: string, bot: MakeBot, max?: number) => {
   }
   return results;
 };
-const followed = run('follows safe line', follower);
-run('does nothing', idle);
-run('hugs the edge', () => () => 1); // must not be a safe strategy
-run('beginner (0.42 s lag)', person(0.42, 0.8, 0.35));
+if (PART === 'crowd') {
+  run('does nothing', idle);
+  run('hugs the edge', () => () => 1); // must not be a safe strategy
+  run('beginner (0.42 s lag)', person(0.42, 0.8, 0.35));
+}
 for (const [name, bot] of [['regular', person(0.28, 0.45, 0.12)], ['expert', person(0.18, 0.2, 0.02)]] as [string, MakeBot][]) {
-  for (const [how, make] of [['no tricks', bot], ['sensible', sensible(bot)], ['spams', spam(bot)]] as [string, MakeBot][]) {
+  for (const [how, make, part] of [['no tricks', bot, ''], ['sensible', sensible(bot), '-hops'], ['spams', spam(bot), '-spam']] as [string, MakeBot, string][]) {
+    if (PART !== name + part) continue;
     const r = run(`${name}, ${how}`, make);
     const mean = (f: (x: Result) => number) => r.reduce((a, x) => a + f(x), 0) / r.length;
     console.log(`${''.padEnd(22)} mean score ${mean((x) => x.score).toFixed(0)}  points per metre ${(mean((x) => x.score) / mean((x) => x.dist)).toFixed(2)}` +
       `  snowmen/run ${mean((x) => x.smashed).toFixed(1)}  tricks/run ${mean((x) => x.tricks).toFixed(1)}  cliffs/run ${mean((x) => x.cliffs).toFixed(1)}, ${((100 * mean((x) => x.zones)) / Math.max(0.01, mean((x) => x.cliffs))).toFixed(0)}% landed in the zone  wobbles/run ${mean((x) => x.wobbles).toFixed(1)}`);
   }
 }
-// The worst case for the generator: every metre at the most speed tricks can give.
-const flatOut = run('safe line, flat out', (nodes) => {
+// The worst case for the generator is every metre at the most speed tricks can give.
+const flatOut: MakeBot = (nodes) => {
   const bot = follower(nodes);
   return (sim, live) => {
     if (sim.s > 600) { sim.flow = 2.5; sim.burst = 3.5; }
     return bot(sim, live);
   };
-});
-const hopping = run('safe line + sensible', sensible(follower));
-console.log('Most live objects at once:', Math.max(...followed.map((r) => r.maxLive)));
-console.log(`Top speed reached: ${most.peak.toFixed(1)} m/s, most points per metre in a run of 200 m or more: ${most.ratio.toFixed(1)}`);
-console.log('Speed at 0/300/1000/2000/3000/6000 m:', [0, 300, 1000, 2000, 3000, 6000].map((s) => cruiseSpeed(s).toFixed(1)).join(' / '), 'm/s');
+};
+const onLine: Partial<Record<typeof PART, [string, MakeBot]>> = {
+  safe: ['follows safe line', follower], fast: ['safe line, flat out', flatOut], tricks: ['safe line + sensible', sensible(follower)],
+};
+if (onLine[PART]) {
+  const all = run(...onLine[PART]!);
+  const jumps = all.reduce((n, r) => n + r.cliffs, 0), missed = jumps - all.reduce((n, r) => n + r.zones, 0);
+  console.log('Most live objects at once:', Math.max(...all.map((r) => r.maxLive)));
+  console.log(`Cliffs taken on the safe line: ${jumps}, missed zones: ${missed}`);
+  expect(!all.some((r) => r.into >= 0), 'crashed on the safe line');
+  expect(jumps > 0 && !missed, 'missed the landing of a cliff');
+}
+
+/**
+ * Follows the safe line, but goes for every rail and fence that can be slid along, stays on
+ * to the end and comes back. Getting on and off has to be safe wherever they are.
+ */
+if (PART === 'rails') {
+  let seen = 0, taken = 0, metres = 0, longest = 0, crashes = 0, points = 0, distance = 0;
+  const where: string[] = [], byKind = { [Kind.Rail]: [0, 0], [Kind.Fence]: [0, 0] } as Record<number, number[]>;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const live = new Set<Ent>(), nodes: number[][] = [], runs = new Map<number, Ent>(), ridden = new Set<number>();
+    const sim: Sim = new Sim({
+      spawn(e) { live.add(e); if (e.ride && !runs.has(e.group)) runs.set(e.group, { ...e }); },
+      despawn: (e) => live.delete(e),
+      event(name, e, value) {
+        if (name === 'grind') ridden.add(e!.group);
+        if (name === 'grindEnd') { metres += sim.slid; longest = Math.max(longest, sim.slid); points += value; }
+      },
+    });
+    sim.tracePath((s, x) => nodes.push([s, x]));
+    sim.reset(seed);
+    const safe = follower(nodes);
+    let last = '';
+    while (sim.s < 3000 && !sim.crashed) {
+      let steer = safe(sim, live);
+      for (const e of runs.values()) {
+        const startX = e.x - Math.cos(e.turn) * e.hw, startS = e.s - Math.sin(e.turn) * e.hw, ds = startS - sim.s;
+        if (ds > sim.speed * 0.85 || ds < -1 || ridden.has(e.group)) continue;
+        // In line with it by the time it starts. A fence also needs a hop, to come down on it.
+        const lead = Math.max(3, Math.min(ds + 1.5, sim.speed * 0.4)), at = sim.s + sim.speed * 0.12;
+        const line = (s: number) => startX + (s - startS) * (s > startS ? 1 / Math.tan(e.turn) : centerSlope(startS - 2));
+        steer = Math.max(-1, Math.min(1, Math.atan2(line(at + lead) - sim.x - sim.speed * 0.12 * Math.tan(sim.heading), lead) / 0.86));
+        if (e.kind === Kind.Fence && ds < sim.speed * 0.42 && sim.grounded) sim.tap(steer);
+        last = `${NAMES[e.kind]} at ${startS.toFixed(0)}`;
+      }
+      sim.step(steer);
+    }
+    if (sim.crashed) { crashes++; where.push(`seed ${seed}: ${NAMES[sim.crashedInto!.kind]} at ${sim.s.toFixed(0)}, after ${last}`); }
+    for (const [group, e] of runs) if (e.s < sim.s - 5) {
+      seen++; byKind[e.kind][0]++;
+      if (ridden.has(group)) { taken++; byKind[e.kind][1]++; }
+    }
+    distance += sim.s;
+  }
+  console.log(`Rails and fences to slide along: ${seen} in ${(distance / 1000).toFixed(0)} km, one every ${(distance / seen).toFixed(0)} m. Taken: rails ${byKind[Kind.Rail][1]}/${byKind[Kind.Rail][0]}, fences ${byKind[Kind.Fence][1]}/${byKind[Kind.Fence][0]}`);
+  console.log(`${(metres / taken).toFixed(1)} m each, ${longest.toFixed(1)} m the longest, ${(points / distance).toFixed(2)} points per metre of piste, ${crashes} crashes${where.length ? `\n  ${where.slice(0, 12).join('\n  ')}` : ''}`);
+  expect(taken > seen * 0.8, 'too few could be taken');
+  expect(crashes === 0, 'crashed getting on or off');
+}
+if (most.peak) console.log(`Top speed reached: ${most.peak.toFixed(1)} m/s, most points per metre in a run of 200 m or more: ${most.ratio.toFixed(1)}`);
+if (PART === 'safe') console.log('Speed at 0/300/1000/2000/3000/6000 m:', [0, 300, 1000, 2000, 3000, 6000].map((s) => cruiseSpeed(s).toFixed(1)).join(' / '), 'm/s');
 
 // 4. Races: one course for everybody, whoever falls, and getting up is always safe.
 const GOAL = 1000;
-let fallen = 0, again = 0, apart = 0, late = 0;
-for (let seed = 1; seed <= SEEDS; seed++) {
-  // Falls every so often, wherever it is, or never.
-  const race = (falls: boolean, resumeAt = 0) => {
-    const made: string[] = [], rand = mulberry(seed * 77 + 5), nodes: number[][] = [];
-    let at = resumeAt + 60 + rand() * 120;
-    const live = new Set<Ent>();
-    const sim: Sim = new Sim({
-      spawn: (e) => {
-        live.add(e);
-        made.push([e.kind, (e.pace ? e.off : e.x).toFixed(4), (e.pace ? e.meet : e.s).toFixed(4), e.scale.toFixed(4)].join());
-        if ((e.pace ? e.meet : e.s) > GOAL - 8) late++;
-      },
-      despawn: (e) => live.delete(e),
-      event: () => {},
-    });
-    sim.goal = GOAL;
-    sim.tracePath((s, x) => nodes.push([s, x]));
-    sim.reset(seed);
-    if (resumeAt) sim.skipTo(resumeAt);
-    const bot = follower(nodes);
-    while (sim.s < GOAL && sim.time < 300) {
-      if (falls && sim.s > at) {
-        fallen++;
-        at = sim.s + 60 + rand() * 120;
-        sim.recover(Math.min(sim.s + rand() * 8, GOAL - 2));
+if (PART === 'races') {
+  let fallen = 0, again = 0, apart = 0, late = 0;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    // Falls every so often, wherever it is, or never.
+    const race = (falls: boolean, resumeAt = 0) => {
+      const made: string[] = [], rand = mulberry(seed * 77 + 5), nodes: number[][] = [];
+      let at = resumeAt + 60 + rand() * 120;
+      const live = new Set<Ent>();
+      const sim: Sim = new Sim({
+        spawn: (e) => {
+          live.add(e);
+          made.push([e.kind, (e.pace ? e.off : e.x).toFixed(4), (e.pace ? e.meet : e.s).toFixed(4), e.scale.toFixed(4)].join());
+          if ((e.pace ? e.meet : e.s) > GOAL - 8) late++;
+        },
+        despawn: (e) => live.delete(e),
+        event: () => {},
+      });
+      sim.goal = GOAL;
+      sim.tracePath((s, x) => nodes.push([s, x]));
+      sim.reset(seed);
+      if (resumeAt) sim.skipTo(resumeAt);
+      const bot = follower(nodes);
+      while (sim.s < GOAL && sim.time < 300) {
+        if (falls && sim.s > at) {
+          fallen++;
+          at = sim.s + 60 + rand() * 120;
+          sim.recover(Math.min(sim.s + rand() * 8, GOAL - 2));
+        }
+        sim.step(bot(sim, live));
+        if (sim.crashed) { again++; sim.recover(sim.s); }
       }
-      sim.step(bot(sim, live));
-      if (sim.crashed) { again++; sim.recover(sim.s); }
-    }
-    return made;
-  };
-  const clean = race(false), rough = race(true), back = race(true, 430);
-  if (clean.join('|') !== rough.join('|') || clean.join('|') !== back.join('|')) apart++;
+      return made;
+    };
+    const clean = race(false), rough = race(true), back = race(true, 430);
+    if (clean.join('|') !== rough.join('|') || clean.join('|') !== back.join('|')) apart++;
+  }
+  console.log(`Races: ${fallen} falls, ${again} crashes after getting up, ${apart} courses differ, ${late} things past the finish`);
+  expect(fallen > 0 && !again && !apart && !late, 'races are not the same or not safe for everybody');
 }
-console.log(`Races: ${fallen} falls, ${again} crashes after getting up, ${apart} courses differ, ${late} things past the finish`);
 
 // On a shared screen nobody rides the piste that is drawn. It has to be everybody's piste,
 // without anything that moves, and a skier whose phone is gone has to get down by itself.
-let unlike = 0, movers = 0, lost = 0, crowded = 0, slowest = 0;
-for (let seed = 1; seed <= SEEDS; seed++) {
-  const drawn: string[] = [], ridden: string[] = [];
-  const note = (list: string[]) => (e: Ent) => { list.push([e.serial, e.kind, e.x, e.s, e.scale].join()); };
-  const scout = new Sim({ spawn(e) { note(drawn)(e); if (e.pace) movers++; }, despawn() {}, event() {} });
-  scout.goal = GOAL;
-  scout.isWide = true;
-  scout.reset(seed);
-  for (let s = 0; s <= GOAL; s += 0.4) { scout.scout(s, Math.max(0, s - 38)); crowded = Math.max(crowded, scout.liveCount); }
-  const sim = new Sim({ spawn: note(ridden), despawn() {}, event() {} });
-  sim.goal = GOAL;
-  sim.isWide = true;
-  sim.reset(seed, 1 + (seed % 8));
-  while (sim.s < GOAL && sim.time < 300) {
-    sim.step(sim.autopilot());
-    if (sim.crashed) { lost++; sim.recover(sim.s); }
+if (PART === 'screen') {
+  let unlike = 0, movers = 0, lost = 0, crowded = 0, slowest = 0;
+  for (let seed = 1; seed <= SEEDS; seed++) {
+    const drawn: string[] = [], ridden: string[] = [];
+    const note = (list: string[]) => (e: Ent) => { list.push([e.serial, e.kind, e.x, e.s, e.scale].join()); };
+    const scout = new Sim({ spawn(e) { note(drawn)(e); if (e.pace) movers++; }, despawn() {}, event() {} });
+    scout.goal = GOAL;
+    scout.isWide = true;
+    scout.reset(seed);
+    for (let s = 0; s <= GOAL; s += 0.4) { scout.scout(s, Math.max(0, s - 38)); crowded = Math.max(crowded, scout.liveCount); }
+    const sim = new Sim({ spawn: note(ridden), despawn() {}, event() {} });
+    sim.goal = GOAL;
+    sim.isWide = true;
+    sim.reset(seed, 1 + (seed % 8));
+    while (sim.s < GOAL && sim.time < 300) {
+      sim.step(sim.autopilot());
+      if (sim.crashed) { lost++; sim.recover(sim.s); }
+    }
+    slowest = Math.max(slowest, sim.time);
+    if (drawn.sort().join('|') !== ridden.sort().join('|')) unlike++;
   }
-  slowest = Math.max(slowest, sim.time);
-  if (drawn.sort().join('|') !== ridden.sort().join('|')) unlike++;
+  console.log(`Shared screen: ${unlike} pistes differ, ${movers} moving things, ${lost} falls by autopilot, ${slowest.toFixed(0)} s the slowest, ${crowded} live objects at most`);
+  expect(!unlike && !movers && !lost, 'the shared screen shows another piste, or it is not safe');
 }
-console.log(`Shared screen: ${unlike} pistes differ, ${movers} moving things, ${lost} falls by autopilot, ${slowest.toFixed(0)} s the slowest, ${crowded} live objects at most`);
 
-const failed = [...followed, ...hopping, ...flatOut].filter((r) => r.into >= 0).length;
-const all = [...followed, ...hopping, ...flatOut];
-const jumps = all.reduce((n, r) => n + r.cliffs, 0), missed = jumps - all.reduce((n, r) => n + r.zones, 0);
-console.log(`Cliffs taken on the safe line: ${jumps}, missed zones: ${missed}`);
-if (failed || unequal || missed || !jumps || tightest <= 0 || !fallen || again || apart || late || unlike || movers || lost) {
-  console.error(`FAIL: ${failed} seeds crashed on the safe line, margin ${tightest}`);
+if (wrong.length) {
+  console.error(`FAIL: ${wrong.join('; ')}`);
   process.exit(1);
 }
-console.log('OK: every seed is passable');

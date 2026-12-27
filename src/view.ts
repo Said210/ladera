@@ -1,17 +1,18 @@
 import {
-  BufferAttribute, BufferGeometry, CanvasTexture, CustomBlending, DoubleSide, DynamicDrawUsage, Group, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh,
-  Matrix4, Mesh, NotEqualStencilFunc, Object3D, OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PlaneGeometry, Points,
-  Quaternion, ReplaceStencilOp, Scene, ShaderMaterial, SrcAlphaFactor, Vector2, Vector3, Vector4, WebGLRenderer, ZeroFactor,
+  BufferAttribute, BufferGeometry, CanvasTexture, CustomBlending, DoubleSide, DynamicDrawUsage, Group, HalfFloatType, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh,
+  Matrix4, Mesh, NotEqualStencilFunc, Object3D, LinearFilter, OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PlaneGeometry, Points,
+  Quaternion, ReplaceStencilOp, Scene, ShaderMaterial, SrcAlphaFactor, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
   type ShaderMaterialParameters,
 } from 'three';
 import {
   ARCH_EVERY, BEND, FLAG_OFF, FLAG_ROW, HALF_WIDTH, KIND_COUNT, Kind, POOL, SIGN_EVERY, SLOPE,
-  centerSlope, centerX, groundY, hasFlag, knot, lineAt, lipY, moverAt, mulberry, nextCliff, type Cliff, type Ent,
+  centerSlope, centerX, groundY, hasFlag, isLine, knot, lineAt, lipY, moverAt, mulberry, nextCliff, type Cliff, type Ent,
 } from './sim';
 import { Builder, LOOKS, OBSTACLES, PIECES, archPost, cabin, fence, flag, person, pine, signPost, stand } from './models';
 import { blankPalette, samplePalette } from './palette';
 import { Lift } from './lift';
 import { Skier, type Pose } from './skier';
+import { iceMap, snowMap } from './textures';
 import * as glsl from './shaders';
 
 const CELL = 1.5;
@@ -45,6 +46,7 @@ const POWDER = 96;
 const WRECKS = 4; // snowmen in pieces at the same time
 const FLAKES = 420;
 const BOX = new Vector3(46, 26, 56);
+const AIR_SCALE = 0.25; // of the resolution of the screen: light in the air has no fine detail
 const UP = new Vector3(0, 1, 0);
 
 const damp = (a: number, b: number, rate: number, dt: number) => a + (b - a) * (1 - Math.exp(-rate * dt));
@@ -479,6 +481,16 @@ export class View {
     uMtnFar: { value: this.palette.mtnFar },
     uMtnNear: { value: this.palette.mtnNear },
     uSnowLit: { value: this.palette.snowLit },
+    uSnowMap: { value: snowMap() },
+    uIceMap: { value: iceMap() },
+    uEye: { value: this.viewDir },
+    uShafts: { value: 0 },
+    uPane: { value: new Vector4() },
+    uRight: { value: new Vector3() },
+    uUp: { value: new Vector3() },
+    uGlow: { value: Array.from({ length: glsl.GLOWS }, () => new Vector4()) },
+    uBeam: { value: Array.from({ length: glsl.BEAMS }, () => new Vector4()) },
+    uBeamPower: { value: Array.from({ length: glsl.BEAMS }, () => new Vector2(0, 1)) },
     uSnowShade: { value: this.palette.snowShade },
     uShadow: { value: this.palette.shadow },
     uHaze: { value: this.palette.haze },
@@ -495,6 +507,11 @@ export class View {
   private powder: Particles;
   private wrecks: Wrecks;
 
+  /** The light in the air is drawn here first, small, and then laid over the picture. */
+  private air = new WebGLRenderTarget(1, 1, { type: HalfFloatType, minFilter: LinearFilter, magFilter: LinearFilter, depthBuffer: false });
+  private airScene = new Scene();
+  private veil: Mesh;
+
   private self!: Group;
   private flakes: Points;
   private decorTrees: InstancedMesh;
@@ -504,6 +521,9 @@ export class View {
   private yards: InstancedMesh;
   /** Where smoke comes out of the houses in view. */
   private chimneys = HOUSES.map(() => new Vector3(0, 0, -1e4));
+  /** And their lit windows, the lanterns of the arch, and the lights of the stand. */
+  private windows = HOUSES.map(() => new Vector3(0, 0, -1e4));
+  private lanterns = [0, 1, 2].map(() => new Vector3(0, 0, -1e4));
   private crowd: InstancedMesh;
   /** Where everybody stands, in the order they were met. */
   private people: number[][] = [];
@@ -566,12 +586,12 @@ export class View {
     this.tracks = new Tracks(this.scene, trail);
 
     // Obstacles
-    const drape = mat(glsl.objectVertex, glsl.objectFragment, { defines: { DRAPE: 1 }, depthWrite: false });
-    const caps = [170, 40, 130, 6, 4, 24, 6, 110, 10];
+    const icy = mat(glsl.objectVertex, glsl.objectFragment, { ...blend, defines: { DRAPE: 1, ICE: 1 } });
+    const caps = [170, 40, 130, 70, 6, 4, 24, 6, 110, 10];
     for (let k = 0; k < KIND_COUNT; k++) {
       const swaying = k === Kind.Pine;
       this.packs.push(new Pack(
-        this.scene, OBSTACLES[k](), swaying ? sway : k === Kind.Gem ? spin : k === Kind.Ice ? drape : k === Kind.Snowman ? jolly[0] : solid,
+        this.scene, OBSTACLES[k](), swaying ? sway : k === Kind.Gem ? spin : k === Kind.Ice ? icy : k === Kind.Snowman ? jolly[0] : solid,
         k === Kind.Ice ? null : swaying ? shadowSway : k === Kind.Snowman ? jolly[1] : shadow, caps[k],
       ));
     }
@@ -669,6 +689,21 @@ export class View {
     sky.renderOrder = 10;
     this.scene.add(mountains, sky);
 
+    // Light in the air
+    const pane = (m: ShaderMaterial, to: Scene) => {
+      const mesh = new Mesh(new PlaneGeometry(2, 2), m);
+      mesh.frustumCulled = false;
+      to.add(mesh);
+      return mesh;
+    };
+    pane(mat(glsl.airVertex, glsl.airFragment, { depthTest: false, depthWrite: false }), this.airScene);
+    this.veil = pane(mat(glsl.airVertex, glsl.veilFragment, {
+      uniforms: { uAir: { value: this.air.texture } },
+      depthTest: false, depthWrite: false, blending: CustomBlending,
+      blendSrc: OneFactor, blendDst: OneMinusSrcAlphaFactor, blendSrcAlpha: ZeroFactor, blendDstAlpha: OneFactor,
+    }), this.scene);
+    this.veil.renderOrder = 18;
+
     const actor = (look: number, fade: { value: number }) => {
       const group = new Group();
       this.scene.add(group);
@@ -696,6 +731,7 @@ export class View {
     this.renderer.setSize(width, height, false);
     this.u.uScreenH.value = Math.round(height * ratio);
     this.u.uDot.value = Math.max(1, Math.round(ratio));
+    this.air.setSize(Math.max(1, Math.round(width * ratio * AIR_SCALE)), Math.max(1, Math.round(height * ratio * AIR_SCALE)));
     const wide = width > height * 1.05;
     const next = this.frame ? (this.sideOn ? GROUP_SIDE : GROUP) : this.sideOn ? (wide ? SIDE_LANDSCAPE : SIDE_PORTRAIT) : wide ? LANDSCAPE : PORTRAIT;
     if (next !== this.layout || !this.ground.geometry.index) {
@@ -745,17 +781,18 @@ export class View {
   }
 
   /** The first thing to go on a device that cannot keep up. Tells if there was any left to take away. */
-  easeSnow(steps = this.snowCut + 1) {
+  easeSnow(steps = this.isSnowing ? this.snowCut + 1 : 2) {
     const had = this.canEaseSnow;
     this.snowCut = Math.min(2, steps);
     this.showSnow();
     return had;
   }
 
-  get canEaseSnow() { return this.isSnowing && this.snowCut < 2; }
+  get canEaseSnow() { return this.snowCut < 2; }
 
   private showSnow() {
     this.flakes.visible = this.isSnowing && this.snowCut < 2;
+    this.veil.visible = this.snowCut < 2; // the light in the air goes last
     this.flakes.geometry.setDrawRange(0, this.snowCut ? FLAKES * 0.45 : FLAKES);
   }
 
@@ -806,8 +843,8 @@ export class View {
     else if (e.kind !== Kind.Gem && e.kind !== Kind.Ice) this.low.add(e);
     const y = groundY(e.x, e.s) + e.alt;
     this.v.set(e.x, y, e.s);
-    if (e.kind === Kind.Fence) {
-      this.packs[e.kind].add(e.slot, this.between(e.x - e.hw * Math.cos(e.turn), e.s - e.hw * Math.sin(e.turn), e.x + e.hw * Math.cos(e.turn), e.s + e.hw * Math.sin(e.turn)));
+    if (isLine(e.kind)) {
+      this.packs[e.kind].add(e.slot, this.between(e.x - e.hw * Math.cos(e.turn), e.s - e.hw * Math.sin(e.turn), e.x + e.hw * Math.cos(e.turn), e.s + e.hw * Math.sin(e.turn), -e.dip));
       return;
     }
     if (e.kind === Kind.Ramp) {
@@ -956,7 +993,7 @@ export class View {
       m.instanceMatrix.needsUpdate = true;
     }
     this.people.length = 0;
-    for (const c of this.chimneys) c.z = -1e4;
+    for (const c of [...this.chimneys, ...this.windows, ...this.lanterns]) c.z = -1e4;
     for (const p of [...this.signs, this.banner]) p.mesh.visible = false;
     this.u.uBest.value = this.best;
     this.fillDecor(true);
@@ -1020,7 +1057,8 @@ export class View {
       const turn = -side * h.turn + this.layout.yaw * 0.55;
       put(this.cabins[h.look], k, off, z, size, turn);
       this.chimneys[k].set(0.9, 3.7, -0.5).applyMatrix4(this.m);
-      if (!size) this.chimneys[k].z = -1e4;
+      this.windows[k].set(0, 1.2, 1.6).applyMatrix4(this.m);
+      if (!size) this.chimneys[k].z = this.windows[k].z = -1e4;
       // Its yard: a low fence on the side of the piste and round the corners.
       const front = off - side * 2.9, from = z - 3.1, to = z + 3.1;
       const corners: [number, number, number, number][] = [[front, from, front, from + 2.05], [front, from + 4.15, front, to], [front, from, front + side * 1.9, from], [front, to, front + side * 1.9, to]];
@@ -1143,6 +1181,7 @@ export class View {
         const x = centerX(mark), y = groundY(x, mark), isGoal = mark === this.goal;
         for (const side of [-1, 1]) {
           put(this.archPosts, side < 0 ? 0 : 1, side * ARCH_HALF, mark, 1, 0);
+          this.lanterns[side < 0 ? 0 : 1].set(0, 6.4, 0).applyMatrix4(this.m);
           people(isGoal ? 13 : 7, side, mark + 1.5, isGoal ? 18 : 13);
         }
         if (isGoal) this.banner.write('META', '', '#1d3a52', 1);
@@ -1162,6 +1201,7 @@ export class View {
     const village = this.villageBy(s), at = village % VILLAGE_EVERY === VILLAGE_FIRST ? village : -1e4;
     if (isHere(at)) {
       put(this.stands, 0, near * (FLAG_OFF + 2.9), at, 1.1, face * 0.8);
+      this.lanterns[2].set(0, 2, 0.9).applyMatrix4(this.m);
       people(4, near, at + 3.8, 3.2);
     }
     // The village comes out to watch.
@@ -1273,6 +1313,17 @@ export class View {
     this.sparks.emit(g.x + Math.cos(a) * 0.8, g.y + 0.4 + Math.random() * 1.4, g.z + Math.sin(a) * 0.8, Math.cos(a) * 1.5, 0.5, Math.sin(a) * 1.5 + this.speed * 0.6, 0.2, 0.5);
   }
 
+  /** What flies off while sliding: sparks from a rail, the snow that lay on top of a fence. */
+  scrape(p: Pose, y: number, isMetal: boolean, dt: number) {
+    const count = Math.floor(dt * (isMetal ? 46 : 60) * (this.reducedMotion ? 0.4 : 1) + Math.random());
+    for (let i = 0; i < count; i++) {
+      const out = (Math.random() - 0.5) * 2, back = Math.random() * 0.5;
+      const x = p.x + out * 0.15 - Math.sin(p.heading) * back, z = p.s - back;
+      if (isMetal) this.sparks.emit(x, y, z, out * 2.2, 0.8 + Math.random() * 2.4, p.speed * (0.35 + Math.random() * 0.4), 0.1 + Math.random() * 0.12, 0.2 + Math.random() * 0.25);
+      else this.puffs.emit(x, y, z, out * 2.4, 0.8 + Math.random() * 1.8, p.speed * (0.3 + Math.random() * 0.3), 0.1 + Math.random() * 0.18, 0.35 + Math.random() * 0.35);
+    }
+  }
+
   jolt(amount: number) {
     if (this.reducedMotion) return;
     this.shake = Math.max(this.shake, amount);
@@ -1305,6 +1356,46 @@ export class View {
     }
   }
 
+  /** Which lamps can be seen, and where they are on the picture. */
+  private lightAir(p: Pose, sy: number, cy: number, sp: number, cp: number) {
+    const u = this.u, cam = this.camera, { focus } = this, night = this.palette.night;
+    u.uShafts.value = this.veil.visible ? this.palette.shafts : 0;
+    u.uPane.value.set(cam.left, cam.bottom, cam.right - cam.left, cam.top - cam.bottom);
+    u.uRight.value.set(cy, 0, -sy);
+    u.uUp.value.set(-sy * sp, cp, -cy * sp);
+    const across = (x: number, z: number) => x * cy - z * sy, up = (x: number, y: number, z: number) => y * cp - (x * sy + z * cy) * sp;
+    let glows = 0, beams = 0;
+    // Lit before it is quite dark.
+    const dusk = smooth(night * 3.2) * (0.45 + 0.55 * night);
+    const glow = (at: Vector3, reach: number, power: number) => {
+      if (glows >= glsl.GLOWS || Math.abs(at.z - focus.z) > 55) return;
+      const x = at.x - focus.x, y = at.y - focus.y, z = at.z - focus.z;
+      u.uGlow.value[glows++].set(across(x, z), up(x, y, z), reach, power * dusk);
+    };
+    const beam = (x: number, y: number, z: number, dx: number, dy: number, dz: number, power: number, reach: number) => {
+      if (beams >= glsl.BEAMS || Math.abs(z - focus.z) > 55) return;
+      u.uBeam.value[beams].set(across(x - focus.x, z - focus.z), up(x - focus.x, y - focus.y, z - focus.z), across(dx, dz), up(dx, dy, dz));
+      u.uBeamPower.value[beams++].set(power, reach);
+    };
+    if (dusk > 0.01) {
+      for (const at of this.lanterns) glow(at, 5.5, 0.75);
+      for (const at of this.windows) glow(at, 4.6, 0.5);
+      if (!this.frame && this.skier.crashT < 0) {
+        const g = this.skier.group.position, turn = p.heading * 0.7;
+        beam(g.x, g.y + 1.55, g.z + 0.2, Math.sin(turn), -SLOPE - 0.06, Math.cos(turn), 0.62 * smooth(night * 1.4), 7);
+      }
+    }
+    for (const e of this.movers) {
+      if (e.kind !== Kind.Cat) continue;
+      // Its lights are on by day too, only fainter.
+      const at = this.spot;
+      moverAt(e, e === this.hit ? p.s : p.s + this.coast, at);
+      beam(at.x, groundY(at.x, at.s) + 1, at.s + 1.6, centerSlope(at.s), -SLOPE - 0.04, 1, 0.16 + 0.6 * dusk, 6);
+    }
+    while (glows < glsl.GLOWS) u.uGlow.value[glows++].w = 0;
+    while (beams < glsl.BEAMS) u.uBeamPower.value[beams++].x = 0;
+  }
+
   // --- Frame -----------------------------------------------------------------
 
   setShot(shot: Shot, now = false) {
@@ -1332,7 +1423,7 @@ export class View {
     const { frame } = this;
     if (!frame) this.skier.update(dt, p, this.isHome ? 0.55 : 0, this.viewDir);
     if (!frame && dt > 0 && this.skier.crashT < 0 && this.shot === 'run') {
-      if (p.grounded) this.spray(p, dt, powder);
+      if (p.grounded && !p.grind) this.spray(p, dt, powder);
       this.touchFlags(p);
       this.tracks.update(p, powder);
     }
@@ -1481,6 +1572,12 @@ export class View {
     if (cliff !== this.cliff) this.placeCliff(cliff);
     if (side || frame) this.thinTrees(frame?.poses ?? [p], sy, cy, sp / cp, realDt);
     this.fillDecor();
+    this.lightAir(p, sy, cy, sp, cp);
+    if (this.veil.visible) {
+      this.renderer.setRenderTarget(this.air);
+      this.renderer.render(this.airScene, cam);
+      this.renderer.setRenderTarget(null);
+    }
     this.renderer.render(this.scene, cam);
   }
 

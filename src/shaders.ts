@@ -5,6 +5,22 @@ const f = (n: number) => n.toFixed(4);
 /** Control points of the piste sent to the shaders: enough for all the snow in view. */
 export const KNOTS = 22;
 
+/** Most lights that glow in the air at the same time, and most that throw a beam. */
+export const GLOWS = 12, BEAMS = 3;
+
+/**
+ * Where the sun gets through, on the snow and in the air above it: gaps between clouds and
+ * treetops, drifting slowly. 1 in the light, 0 in the shade.
+ */
+const GAPS_GLSL = /* glsl */ `
+uniform sampler2D uSnowMap;
+uniform float uShafts;
+float gaps(vec2 p) {
+  vec2 at = p + vec2(uTime * 0.35, uTime * 0.12);
+  float wide = texture2D(uSnowMap, at / 53.0).b, small = texture2D(uSnowMap, at.yx / 15.0 + 0.37).b;
+  return smoothstep(0.5, 0.6, wide * 0.42 + small * 0.58);
+}`;
+
 /** Same terrain as groundY() in sim.ts, plus the banks outside the piste. */
 export const GROUND_GLSL = /* glsl */ `
 uniform vec4 uBanks; // bank rise at -x, at +x, where the far bank rolls over, on which side
@@ -176,6 +192,10 @@ attribute vec4 aCol; // rgb + glow
 #ifdef DRAPE
   ${GROUND_GLSL}
 #endif
+#ifdef ICE
+  varying vec2 vIce; // from its middle, 1 at the edge
+  varying vec2 vAt;
+#endif
 varying vec3 vCol;
 varying vec3 vN;
 varying float vGlow;
@@ -207,6 +227,10 @@ void main() {
   #ifdef DRAPE
     w.y = groundY(w.xz) + 0.055 + position.y;
     vN = vec3(0.0, 1.0, 0.35);
+  #endif
+  #ifdef ICE
+    vIce = position.xz / vec2(2.5, 3.9);
+    vAt = w.xz;
   #endif
   vec4 col = paint(aCol, origin);
   vCol = col.rgb;
@@ -245,6 +269,45 @@ ${TINT_GLSL}
 #ifdef FADE
   uniform float uFade; // 0: solid, 1: gone
 #endif
+#ifdef ICE
+  uniform sampler2D uIceMap;
+  uniform sampler2D uSnowMap;
+  uniform vec3 uEye; // towards the camera
+  uniform vec3 uSkyTop;
+  uniform vec3 uSunCol;
+  uniform vec3 uSnowLit;
+  uniform vec3 uSnowShade;
+  varying vec2 vIce;
+  varying vec2 vAt;
+  /** The roughness map decides everything here: what mirrors the sky, what shines and what is just frost. */
+  vec4 ice() {
+    vec4 m = texture2D(uIceMap, vAt / 5.5);
+    float rim = length(vIce) + (texture2D(uSnowMap, vAt / 4.0).b - 0.5) * 0.42;
+    float rough = clamp(m.b + 0.9 * smoothstep(0.62, 0.95, rim), 0.08, 1.0);
+    vec3 n = normalize(vec3((0.5 - m.r) * 0.75, 1.0, ${f(SLOPE)} + (0.5 - m.g) * 0.75));
+    // The camera has no perspective, so without this a reflection would never move over the ice.
+    vec3 eye = normalize(uEye + vec3(vGlowPos.x, 0.0, vGlowPos.y) * 0.03);
+    vec3 r = reflect(-eye, n), h = normalize(uSunDir + eye);
+    // A mirrored sky, with soft clouds that blur where the surface is rough.
+    float cloud = texture2D(uSnowMap, r.xz * 0.42 + vAt * 0.012, rough * 6.0).b;
+    vec3 sky = mix(uSkyTop, mix(uSkyLow, vec3(1.0), 0.35), smoothstep(0.36, 0.66, cloud));
+    float mirror = (0.24 + 0.76 * pow(1.0 - max(dot(n, eye), 0.0), 3.0)) * (1.0 - rough);
+    // Sun: a tight glint on polished ice, a wide sheen on the rest (GGX).
+    float a = rough * rough + 0.012, nh = max(dot(n, h), 0.0), k = nh * nh * (a * a - 1.0) + 1.0;
+    float shine = min(a * a / (3.14159 * k * k), 9.0) * 0.16;
+    // Seen through the ice: darker where it is deep, with the cracks going down into it.
+    vec2 slip = uEye.xz / uEye.y * 0.16;
+    float below = texture2D(uIceMap, (vAt - slip) / 5.5).a, deeper = texture2D(uIceMap, (vAt - slip * 2.2) / 5.5).a;
+    float bed = texture2D(uSnowMap, (vAt - slip * 3.0) / 7.0).b;
+    vec3 body = mix(vec3(0.1, 0.42, 0.62), vec3(0.4, 0.78, 0.9), smoothstep(0.3, 0.7, bed)) * mix(uSnowShade, uSnowLit, 0.55) * 1.12;
+    body += (below * 0.2 + deeper * 0.1) * uSnowLit;
+    vec3 c = mix(body, sky, mirror) + uSunCol * shine;
+    float frost = smoothstep(0.34, 0.95, rough);
+    c = mix(c, mix(uSnowShade, uSnowLit, 0.62 + 0.5 * (n.x * uSunDir.x + n.z * uSunDir.z)), frost * 0.72);
+    c = mix(c, uSnowLit, m.a * 0.55);
+    return vec4(c, 1.0 - smoothstep(0.92, 1.03, rim));
+  }
+#endif
 void main() {
   #ifdef FADE
     if (uFade > 0.02) {
@@ -262,6 +325,7 @@ void main() {
       if (order < vGhost * 0.5) discard;
     }
   #endif
+  float alpha = 1.0;
   float l = dot(normalize(vN), uSunDir);
   vec3 base = vCol;
   #ifdef MAP
@@ -271,7 +335,12 @@ void main() {
   vec2 q = vGlowPos - uLamp.xy - vec2(0.0, 5.5);
   c += base * vec3(1.0, 0.86, 0.6) * uLamp.z * 0.55 * exp(-dot(q, q) * 0.03);
   c = mix(c, base, vGlow * (0.45 + 0.55 * uNight));
-  gl_FragColor = vec4(atmosphere(c, max(vHaze * (1.0 - 0.6 * vGlow), 2.0 * (vHaze - 1.0))), 1.0);
+  #ifdef ICE
+    vec4 solid = ice();
+    c = solid.rgb + solid.rgb * vec3(1.0, 0.86, 0.6) * uLamp.z * 1.3 * exp(-dot(q, q) * 0.03);
+    alpha = solid.a;
+  #endif
+  gl_FragColor = vec4(atmosphere(c, max(vHaze * (1.0 - 0.6 * vGlow), 2.0 * (vHaze - 1.0))), alpha);
 }`;
 
 /** Flattens any object onto the terrain, away from the sun. */
@@ -349,6 +418,8 @@ varying float vHaze;
 varying float vPast;
 uniform vec4 uCliff;
 uniform vec4 uZone; // the way over the cliff: x at the edge, lean, half width, where it ends
+uniform vec3 uEye;
+${GAPS_GLSL}
 ${TINT_GLSL}
 float hash2(vec2 p) {
   vec3 q = fract(vec3(p.xyx) * 0.1031);
@@ -363,6 +434,11 @@ float noise(vec2 p) {
 void main() {
   vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));
   if (n.y < 0.0) n = -n;
+  // Drifts and ripples left by the wind: deep in the wild snow, barely there where it is groomed.
+  float side = abs(vOff), wild = smoothstep(${f(HALF_WIDTH - 1.1)}, ${f(HALF_WIDTH + 1.4)}, side);
+  vec4 drift = texture2D(uSnowMap, vTex / 19.0), fine = texture2D(uSnowMap, vTex.yx * vec2(1.0, -1.0) / 6.3 + 0.21);
+  vec2 lean = (drift.rg - 0.5) * mix(0.11, 0.46, wild) + (fine.gr - 0.5) * vec2(-1.0, 1.0) * mix(0.06, 0.22, wild);
+  n = normalize(n - vec3(lean.x, 0.0, lean.y));
   float flat0 = dot(normalize(vec3(0.0, 1.0, ${f(SLOPE)})), uSunDir);
   float l = clamp(0.86 + (dot(n, uSunDir) - flat0) * 2.8, 0.0, 1.0);
   // Wind-packed streaks running downhill: they are what makes the speed readable.
@@ -370,9 +446,15 @@ void main() {
     + noise(vec2(vTex.x * 4.2, vTex.y * 0.4)) * 0.4;
   l -= smoothstep(0.52, 0.8, streak) * 0.2;
   l -= smoothstep(${f(HALF_WIDTH - 0.9)}, ${f(HALF_WIDTH + 0.6)}, abs(vOff)) * 0.12;
+  // Hollows stay a little darker, and fresh snow is never perfectly smooth.
+  l += (drift.b - 0.5) * mix(0.08, 0.3, wild) + (fine.a - 0.5) * 0.05;
+  // The comb of the snowcat: grooves that follow the piste, worn away in places.
+  float groove = vOff / 0.42, thin = fwidth(groove);
+  l += 0.055 * sin(groove * 6.2832) * (1.0 - smoothstep(0.25, 0.5, thin)) * (1.0 - wild) * smoothstep(0.62, 0.42, fine.b);
+  // Light and shade that come down with the shafts in the air.
+  l -= (1.0 - gaps(vTex)) * uShafts * mix(0.1, 0.24, wild);
   vec3 c = mix(uSnowShade, uSnowLit, clamp(l, 0.0, 1.0));
   // Dye on the snow, as on race courses: both edges, every 100 m, and the player's own best.
-  float side = abs(vOff);
   float dye = smoothstep(0.13, 0.05, abs(side - ${f(EDGE + 0.12)})) * 0.75;
   float across = step(50.0, vTex.y) * smoothstep(${f(EDGE + 0.1)}, ${f(EDGE)}, side);
   dye = max(dye, across * smoothstep(0.2, 0.1, abs(mod(vTex.y + ${f(SIGN_EVERY / 2)}, ${f(SIGN_EVERY)}) - ${f(SIGN_EVERY / 2)})) * 0.85);
@@ -405,9 +487,14 @@ void main() {
     }
   }
   // Sparkles
-  vec2 g = floor(vTex * 13.0);
+  // Each one is a crystal with its own facing: it flashes as the skier goes by.
+  vec2 g = floor(vTex * 11.0), spot = fract(vTex * 11.0) - 0.5;
   float sp = hash2(g);
-  c += uSunCol * step(0.9975, sp) * (0.5 + 0.5 * sin(uTime * 3.0 + sp * 9000.0)) * 0.5;
+  if (sp > 0.985) {
+    float face = fract(sp * 7919.0), turn = dot(vRel.xz, vec2(0.23, 0.31)) + uTime * 0.25 + face * 6.2832;
+    float flash = pow(0.5 + 0.5 * sin(turn * 2.0), 14.0) * smoothstep(0.42, 0.1, length(spot));
+    c += uSunCol * flash * (0.35 + 0.45 * smoothstep(0.3, 0.8, l)) * (1.0 - 0.4 * uNight);
+  }
   // Without a sky in view, the aurora shows as light drifting over the snow.
   if (uNight > 0.02) {
     vec2 a = vTex * vec2(0.09, 0.045);
@@ -582,4 +669,91 @@ varying float vA;
 void main() {
   float r = length(gl_PointCoord - 0.5);
   gl_FragColor = vec4(mix(uSunCol, vec3(1.0), 0.6), smoothstep(0.5, 0.2, r) * vA);
+}`;
+
+// --- Light in the air --------------------------------------------------------
+//
+// Worked out on a small picture and laid over the scene. For every point it goes up from
+// the snow towards the camera through a few metres of air with some snow dust in it, and
+// adds up how much of it the sun reaches. Lamps are simpler: how much of the glow or beam
+// a line of sight crosses only depends on how close it passes.
+
+export const airVertex = /* glsl */ `
+varying vec2 vUv;
+void main() { vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.0, 1.0); }`;
+
+export const airFragment = /* glsl */ `
+uniform float uTime;
+uniform vec3 uFocus;
+uniform vec3 uEye;
+uniform vec3 uSunDir;
+uniform vec4 uPane; // left, bottom, width and height of the picture, in metres from the focus
+uniform vec3 uRight;
+uniform vec3 uUp;
+uniform vec2 uAway;
+uniform vec4 uBend;
+uniform float uRidge;
+uniform vec2 uFog;
+uniform vec3 uSunCol;
+uniform vec3 uShadow;
+uniform float uNight;
+uniform vec4 uGlow[${GLOWS}]; // where on the picture, reach, strength
+uniform vec4 uBeam[${BEAMS}]; // where it starts on the picture, and where a metre of it goes
+uniform vec2 uBeamPower[${BEAMS}]; // strength, reach
+varying vec2 vUv;
+${GAPS_GLSL}
+const float TOP = 9.0;
+const int STEPS = 12;
+void main() {
+  vec2 at = uPane.xy + vUv * uPane.zw;
+  vec3 p = uRight * at.x + uUp * at.y;
+  // Down to the snow, taken as a plane.
+  float rise = uEye.y + ${f(SLOPE)} * uEye.z;
+  vec3 foot = p - uEye * ((p.y + ${f(SLOPE)} * p.z + 0.6) / rise);
+  vec2 slant = uSunDir.xz / (uSunDir.y + ${f(SLOPE)} * uSunDir.z);
+  float lit = 0.0, dim = 0.0, dust = 0.0;
+  for (int i = 0; i < STEPS; i++) {
+    float h = (float(i) + 0.5) * TOP / float(STEPS);
+    vec2 q = foot.xz + uFocus.xz + uEye.xz * (h / rise);
+    float thick = exp(-h * 0.13);
+    float sun = gaps(q - slant * h);
+    lit += sun * thick;
+    dim += (1.0 - sun) * thick;
+  }
+  vec2 low = foot.xz + uFocus.xz + uEye.xz * (1.5 / rise);
+  dust = texture2D(uSnowMap, low / 13.0 + vec2(uTime * 0.06, -uTime * 0.02)).b * 0.6 + texture2D(uSnowMap, low.yx / 5.0 - uTime * 0.05).b * 0.4;
+  lit *= (0.55 + 0.9 * dust) / float(STEPS);
+  dim /= float(STEPS);
+  float away = dot(foot.xz, uAway);
+  float here = (1.0 - uRidge * smoothstep(uBend.x, uBend.x + uBend.z * 0.7, away))
+    * (1.0 - step(uFog.x, uFog.y) * smoothstep(uFog.x * 0.7, uFog.y, away));
+  float bright = uShafts * here * lit * 0.72, dark = uShafts * here * dim * 0.15 * (1.0 - 0.5 * uNight);
+  vec3 sunny = mix(uSunCol, vec3(0.5, 1.0, 0.82), uNight * 0.7);
+  // Colour already multiplied by how much it covers.
+  vec4 sum = vec4(sunny * bright + uShadow * dark, bright * mix(0.8, 0.3, uNight) + dark);
+
+  float lamps = 0.0;
+  for (int i = 0; i < ${GLOWS}; i++) {
+    float d = length(at - uGlow[i].xy) / max(uGlow[i].z, 0.01);
+    lamps += uGlow[i].w * (0.5 * exp(-d * d * 7.0) + 0.42 * exp(-d * 3.2)) * smoothstep(1.6, 0.8, d);
+  }
+  for (int i = 0; i < ${BEAMS}; i++) {
+    vec2 way = uBeam[i].zw, to = at - uBeam[i].xy;
+    float metre = max(length(way), 0.05), along = dot(to, way) / (metre * metre), aside = dot(to, vec2(-way.y, way.x)) / metre;
+    float wide = 0.16 + max(along, 0.0) * 0.27;
+    lamps += uBeamPower[i].x * smoothstep(-0.15, 0.5, along) * exp(-max(along, 0.0) / uBeamPower[i].y) * exp(-aside * aside / (wide * wide)) * (0.35 + 0.65 / (1.0 + wide));
+  }
+  lamps *= 0.6 + 0.8 * dust;
+  sum += vec4(vec3(1.0, 0.84, 0.56) * lamps, lamps * 0.35);
+  gl_FragColor = sum;
+}`;
+
+/** Lays that picture over the scene. */
+export const veilFragment = /* glsl */ `
+uniform sampler2D uAir;
+varying vec2 vUv;
+void main() {
+  // A grain finer than a shade of colour, against bands.
+  float grain = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) - 0.5;
+  gl_FragColor = max(texture2D(uAir, vUv) + vec4(vec3(grain / 255.0), 0.0), 0.0);
 }`;

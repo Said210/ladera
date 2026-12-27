@@ -6,7 +6,7 @@ import type { Pose } from './skier';
 import type { Actor, View } from './view';
 import type { Player, Position } from './party';
 
-/** What a skier is up to, as sent to the others. Tricks to the right start at 1, to the left at 7. */
+/** What a skier is up to, as sent to the others. Tricks to the right start at 1, to the left at 7. A Ride with progress 1 goes along a rail. */
 export const Doing = { Ride: 0, Trick: 1, Crash: 13, Up: 17, Done: 18, Wobble: 19, Air: 20 } as const;
 const PACE = 0.1; // seconds between two messages of the same skier
 const PATIENCE = 0.45; // seconds that a skier is carried on without news
@@ -149,6 +149,7 @@ class Friend {
     pose.speed = speed;
     pose.heading = heading;
     pose.grounded = !isTrick && doing !== Doing.Air;
+    pose.grind = doing === Doing.Ride && progress > 0.5;
     pose.wobble = doing === Doing.Wobble ? progress : 0;
     pose.trick = isTrick ? (((doing - Doing.Trick) % 6) as Trick) : Trick.None;
     pose.trickDir = doing >= Doing.Trick + 6 ? -1 : 1;
@@ -326,7 +327,8 @@ export class Friends {
         skier.land(false);
         this.view.burst(pose.x, ground, pose.s, 7, 2.2, pose.speed * 0.4);
       }
-      if (pose.grounded && dt > 0 && Math.random() < dt * (6 + Math.abs(pose.turnRate) * 16) * Math.min(1, pose.speed / 14)) {
+      if (pose.grind) this.view.scrape(pose, ground, true, dt);
+      else if (pose.grounded && dt > 0 && Math.random() < dt * (6 + Math.abs(pose.turnRate) * 16) * Math.min(1, pose.speed / 14)) {
         const side = -Math.sign(pose.heading) || 1;
         this.view.puff(pose.x + side * 0.25, ground + 0.1, pose.s - 0.4, side * (0.5 + Math.random() * 1.6), 0.7 + Math.random(), pose.speed * 0.35);
       }

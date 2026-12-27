@@ -9,6 +9,7 @@ Un juego de esquí en miniatura para el navegador, pensado para el teléfono. Ba
 - **Un toque** hace un truco. En la nieve es un salto corto que libra troncos y cercas; en el aire de una rampa caben trucos más grandes y se pueden encadenar.
 - **Aterrizar a medio truco** quita la racha y velocidad. Repetir saltos sin pausa casi no da puntos.
 - **Las rampas** te hacen volar por encima de troncos y cercas.
+- **Los rieles y las cercas** sin árboles sirven para deslizarse. Al riel se entra directo desde la nieve, porque empieza a ras de suelo; a la cerca hay que saltarle encima. Mientras te deslizas la racha no se acaba, cada metro da puntos y no hace falta girar. Un toque te saca con un truco; si no, bajas solo donde termina. El primero sale por los 170 m. Chocar de lado con uno sí tira.
 - **Los barrancos** salen desde los 590 m. Unas flechas naranjas llevan al borde y dos líneas con banderitas marcan dónde caer. Aterrizar dentro da más puntos cuanto más al centro; fuera hay nieve profunda, que frena pero no tira. Con la distancia son más altos y seguidos, y la zona más angosta.
 - **La velocidad** crece durante toda la bajada. Cada truco bien aterrizado da un empujón y deja un poco de velocidad extra.
 - **Con la distancia** hay más curvas, pasos más angostos, un ritmo más apretado y piezas más largas, y aparecen cosas nuevas, de una en una: hielo (400 m), cercas de lado a lado (720 m), bolas de nieve (1080 m) y pisanieves (1500 m).
@@ -18,12 +19,12 @@ Un juego de esquí en miniatura para el navegador, pensado para el teléfono. Ba
 - **Con amigos** hay dos maneras de jugar: «Cada quien en su celular» y «En la tele».
 - **Cada quien en su celular:** una carrera de 1,000 m entre 2 y 8 personas, en tiempo real. Alguien crea la fiesta y comparte el código de cuatro letras o el enlace (`/#CODIGO`). Todos bajan por la misma pista y se ven con su color y su nombre, pero no chocan entre sí. Una caída cuesta unos 2 segundos. Arriba, una línea muestra cuánto lleva cada quien, y con el botón de la carita se mandan ocho gestos (en computadora, teclas 1 a 8). Si se corta la conexión, sigues bajando y el juego vuelve a entrar solo. Estas carreras no cuentan para el Top 5 ni para tu récord.
 - **En la tele:** una pantalla muestra la carrera y los celulares son los controles, de 1 a 8 personas. Abre la página en la computadora conectada a la tele (o en el navegador de la tele), elige «En la tele» y entren con el QR o el código. Empieza la pantalla (clic, Enter o el OK del control remoto) o el celular de la primera persona. Todos comparten pista y cámara, los pasos son más anchos, y el primero que llega a un muñeco lo revienta para todos. Quien va atrás recibe un poco de ayuda, y quien se queda fuera del cuadro vuelve a la cola del grupo parpadeando. Si un celular se pierde, su esquiador baja solo hasta que regrese. Si se recarga la pantalla, la carrera sigue donde iba. El sonido sale de la pantalla. Conecta por HDMI si puedes: AirPlay y Chromecast agregan un retraso que el juego no puede quitar.
-- **Ajustes** (el engrane del inicio y de la pausa): cámara, control, sonido y nieve que cae. Se recuerdan en cada aparato. Si el aparato va lento, la nieve es lo primero que se reduce.
+- **Ajustes** (el engrane del inicio y de la pausa): cámara, control, sonido y nieve que cae. Se recuerdan en cada aparato. Si el aparato va lento, lo primero que se reduce es la nieve que cae, y con ella la luz en el aire.
 - **Cámara:** la clásica o «De lado», más baja y cercana, con las montañas a la vista. De lado y en horizontal, arriba en la pantalla es el lado lejano de la pista: deslizar hacia arriba o a la derecha gira hacia allá, y en computadora se gira con ↑ y ↓.
 - **Cámara en la tele:** se elige aparte y empieza en la clásica. La pista cruza la pantalla de esquina a esquina, así cabe más camino en una tele 16:9, y se ve desde más arriba, así los árboles tapan menos.
 - **Control:** inclinar el teléfono, deslizar el dedo o mantener un lado, y flechas o A/D en computadora. Espacio inicia y hace trucos, P pausa y M silencia.
 
-Está hecho con three.js y TypeScript. Los modelos, la música y los efectos se generan por código. No tiene analíticas y solo se comunica con su propio servidor, para el top 5 y las fiestas. Quien juega solo no abre ninguna conexión en tiempo real. En la tele, cada celular intenta además una conexión directa con la pantalla (WebRTC, sin servidores externos). Si la red no la permite, todo pasa por el servidor.
+Está hecho con three.js y TypeScript. Los modelos, las texturas, la música y los efectos se generan por código. No tiene analíticas y solo se comunica con su propio servidor, para el top 5 y las fiestas. Quien juega solo no abre ninguna conexión en tiempo real. En la tele, cada celular intenta además una conexión directa con la pantalla (WebRTC, sin servidores externos). Si la red no la permite, todo pasa por el servidor.
 
 ## Correr
 
@@ -31,6 +32,7 @@ Está hecho con three.js y TypeScript. Los modelos, la música y los efectos se 
 npm install
 npm run dev        # http://localhost:5190
 npm test           # simula cientos de bajadas y comprueba que siempre haya paso
+npm test -- 300 rails   # solo una parte
 ```
 
 Para usar el top 5 y las fiestas en desarrollo, compila una vez y corre también `npx wrangler dev --port 8790`. Vite le pasa las peticiones de `/api`.
@@ -51,7 +53,8 @@ npm run build      # genera dist/, un sitio estático
 | --- | --- |
 | `src/sim.ts` | Reglas, física y generación de la pista (sin gráficos) |
 | `src/view.ts` | Escena, cámara y partículas |
-| `src/shaders.ts`, `src/palette.ts` | Luz, nieve, cielo y colores de cada etapa |
+| `src/shaders.ts`, `src/palette.ts` | Luz (también la que se ve en el aire), nieve, hielo, cielo y colores de cada etapa |
+| `src/textures.ts` | Mapas de ruido hechos al abrir la página: relieve de la nieve, y rugosidad y grietas del hielo |
 | `src/models.ts`, `src/skier.ts` | Modelos y animación del esquiador |
 | `src/lift.ts` | El telesilla: quién va en cada silla y dónde está en cada momento de la llegada |
 | `src/input.ts`, `src/audio.ts` | Controles y sonido |
@@ -66,4 +69,4 @@ npm run build      # genera dist/, un sitio estático
 | `src/letters.ts` | Selector de cuatro letras |
 | `src/main.ts` | Flujo del juego e interfaz |
 | `worker/` | Servidor del top 5 y de las fiestas |
-| `test/course.ts` | Bots que juegan muchas bajadas. Comprueba que siempre haya paso y que la misma semilla dé la misma pista, y que en una carrera sea seguro levantarse tras una caída. También que en la tele se dibuje la misma pista para todos |
+| `test/course.ts` | Bots que juegan muchas bajadas. Comprueba que siempre haya paso y que la misma semilla dé la misma pista, y que en una carrera sea seguro levantarse tras una caída. También que se pueda subir y bajar de todos los rieles sin caerse, y que en la tele se dibuje la misma pista para todos |

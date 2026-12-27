@@ -1,6 +1,6 @@
 import './style.css';
 import { Color } from 'three';
-import { Kind, STEP, Sim, TRICKS, Trick, centerSlope, centerX, cruiseSpeed, groundY, setCourse, type Ent } from './sim';
+import { Kind, STEP, isLine, Sim, TRICKS, Trick, centerSlope, centerX, cruiseSpeed, groundY, setCourse, type Ent } from './sim';
 import { View } from './view';
 import { PALETTES } from './palette';
 import { Input, hasTouch, tiltPossible, type Control } from './input';
@@ -217,6 +217,15 @@ function run(view: View) {
         case 'launch':
           sound.launch();
           break;
+        case 'grind':
+          view.skier.land(false);
+          view.cheer(0.7);
+          sound.clank(e!.kind === Kind.Rail);
+          if (!view.reducedMotion) navigator.vibrate?.(12);
+          break;
+        case 'grindEnd':
+          if (sim.slid > 2) pop(`${pick(e!.kind === Kind.Rail ? ['¡Riel!', '¡Qué deslizada!', '¡Sacando chispas!'] : ['¡Sobre la cerca!', '¡Qué deslizada!', '¡Puro equilibrio!'])} ${Math.round(sim.slid)} m +${value}`, sim.slid > 14);
+          break;
         case 'hop': {
           const g = view.skier.group.position;
           view.burst(sim.x, g.y, sim.s, 9, 2.4, sim.speed * 0.5);
@@ -266,12 +275,12 @@ function run(view: View) {
     },
   });
 
-  const pose = { x: 0, s: 0, alt: 0, heading: 0, turnRate: 0, speed: 0, vy: 0, grounded: true, steer: 0, prep: 0, wobble: 0, trick: Trick.None as Trick, trickP: 0, trickDir: 1, sit: 0, face: 0, tip: 0 };
+  const pose = { x: 0, s: 0, alt: 0, heading: 0, turnRate: 0, speed: 0, vy: 0, grounded: true, steer: 0, prep: 0, wobble: 0, trick: Trick.None as Trick, trickP: 0, trickDir: 1, grind: false, sit: 0, face: 0, tip: 0 };
 
   function crash(e: Ent) {
     view.bigAir = false;
     view.hit = e;
-    const low = e.kind === Kind.Log || e.kind === Kind.Fence;
+    const low = e.kind === Kind.Log || isLine(e.kind);
     pose.x = sim.x; pose.s = sim.s; pose.alt = sim.alt; pose.heading = sim.heading; pose.speed = sim.speed;
     const away = Math.sign(sim.x - e.x) || 1;
     view.skier.crash(pose, low, away);
@@ -689,6 +698,7 @@ function run(view: View) {
     else if (pose.trick >= 0) { doing = Doing.Trick + pose.trick + (pose.trickDir < 0 ? 6 : 0); progress = Math.min(1, pose.trickP); }
     else if (!pose.grounded) doing = Doing.Air;
     else if (state === 'done') doing = Doing.Done;
+    else if (pose.grind) progress = 1; // riding, but on a rail
     else if (pose.wobble > 0) { doing = Doing.Wobble; progress = pose.wobble; }
     const p: Position = [
       rounded(clamp(pose.s, 0, 1499)), rounded(pose.x), rounded(clamp(pose.alt, -99, 99)), rounded(pose.heading, 1000),
@@ -1067,6 +1077,7 @@ function run(view: View) {
       pose.trick = sim.trick;
       pose.trickP = sim.trick >= 0 ? Math.max(0, sim.trickT - STEP * (1 - t)) / sim.trickLen : 0;
       pose.trickDir = sim.trickDir;
+      pose.grind = sim.riding !== null;
       pose.sit = pose.face = pose.tip = 0;
     }
     if (loose) {
@@ -1098,6 +1109,7 @@ function run(view: View) {
       friends.update(dt, pose);
       tellFriends(now);
     }
+    if (pose.grind && dt > 0 && sim.riding && state === 'run') view.scrape(pose, groundY(pose.x, pose.s) + pose.alt, sim.riding.kind === Kind.Rail, dt);
     view.render(dt, real, pose, sim.inPowder, sim.s);
     if (friends.isOn) friends.place(pose);
     hud();
@@ -1105,7 +1117,8 @@ function run(view: View) {
     sound.ride(
       riding ? Math.min(1, sim.speed / 23) : 0.15,
       riding ? Math.min(1, Math.abs(sim.turnRate) * 0.2 + Math.abs(sim.heading) * 0.6 + (sim.inPowder ? 0.5 : 0)) : 0,
-      !riding || sim.grounded, !riding,
+      !riding || (sim.grounded && !sim.riding), !riding,
+      state === 'run' && sim.riding ? (sim.riding.kind === Kind.Rail ? 'metal' : 'wood') : '',
     );
   };
 

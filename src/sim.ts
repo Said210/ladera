@@ -17,9 +17,11 @@ export const SKIER_R = 0.3;
 export const STEP = 1 / 120;
 
 /** Everything before Snowman is solid. Ball and Cat move. */
-export const Kind = { Pine: 0, Log: 1, Fence: 2, Ball: 3, Cat: 4, Snowman: 5, Ramp: 6, Gem: 7, Ice: 8 } as const;
+export const Kind = { Pine: 0, Log: 1, Fence: 2, Rail: 3, Ball: 4, Cat: 5, Snowman: 6, Ramp: 7, Gem: 8, Ice: 9 } as const;
 export type Kind = (typeof Kind)[keyof typeof Kind];
-export const KIND_COUNT = 9;
+export const KIND_COUNT = 10;
+/** Lines from one point to another, at any angle. */
+export const isLine = (kind: Kind) => kind === Kind.Fence || kind === Kind.Rail;
 
 /**
  * r: collision radius, hw/hl: extra half width and length, h: height a jump must clear.
@@ -30,6 +32,7 @@ const SHAPE: Record<Kind, { r: number; hw: number; h: number; hl?: number }> = {
   [Kind.Pine]: { r: 0.62, hw: 0, h: 9 },
   [Kind.Log]: { r: 0.36, hw: 1.35, h: 0.6 },
   [Kind.Fence]: { r: 0.18, hw: 1, h: 0.66 },
+  [Kind.Rail]: { r: 0.16, hw: 1, h: 0.6 },
   [Kind.Ball]: { r: 0.95, hw: 0, h: 1.9 },
   [Kind.Cat]: { r: 0.45, hw: 0.95, h: 9, hl: 1.5 },
   [Kind.Snowman]: { r: 0.75, hw: 0, h: 2.1 },
@@ -72,6 +75,15 @@ const BRAKES = 22; // m/s², to stop after the finish line
 const HOP_COMBO = 3; // hops alone take the combo this far
 const SMASH_POINTS = 10; // for going through a snowman
 
+// --- Sliding along rails and fences ------------------------------------------
+
+const GRAB_SIDE = 0.85; // metres to either side from which the skis find the line
+const GRAB_TURN = 0.95; // most the skier may be turned away from it, in radians
+const GRAB_OVER = 0.14, GRAB_UNDER = 0.32; // how far above or below its top the skis may come down
+const STEP_UP = 0.3; // a line this low can be ridden onto straight from the snow
+const SLIDE_POINTS = 3; // per metre
+const SLIDE_DROP = 2.4; // take-off speed where the line ends
+
 export const Trick = { None: -1, Spin: 0, Grab: 1, Eagle: 2, Back: 3, Front: 4, Tornado: 5 } as const;
 export type Trick = (typeof Trick)[keyof typeof Trick];
 
@@ -111,8 +123,11 @@ export interface Ent {
   lead: number;
   /** Long things lie along the piste: metres sideways per metre down. */
   lean: number;
-  /** Fences only: the angle they run at, 0 straight across. */
+  /** Fences and rails only: the angle they run at, 0 straight across. */
   turn: number;
+  /** Can be slid along. dip is how much lower it starts: down on the snow, to ride onto it. */
+  ride: boolean;
+  dip: number;
   /** Things that make up one row count as one when passing close to them. 0: on its own. */
   group: number;
   /** The least there has been between it and the skier, and whether the skier flew over it. */
@@ -123,7 +138,7 @@ export interface Ent {
 /** What came after going over a cliff. */
 export type Landing = 'none' | 'zone' | 'deep';
 
-export type EventName = 'near' | 'over' | 'gem' | 'smash' | 'hop' | 'launch' | 'trick' | 'land' | 'wobble' | 'crash' | 'comboEnd';
+export type EventName = 'near' | 'over' | 'gem' | 'smash' | 'hop' | 'launch' | 'grind' | 'grindEnd' | 'trick' | 'land' | 'wobble' | 'crash' | 'comboEnd';
 
 export interface Hooks {
   spawn(e: Ent): void;
@@ -353,14 +368,14 @@ const lateness = (s: number) => 1 - Math.exp(-Math.max(0, s - 500) / 1800);
 /** And a third one, for whoever gets this far. */
 const depth = (s: number) => 1 - Math.exp(-Math.max(0, s - 1100) / 1200);
 
-type Piece = 'gates' | 'slalom' | 'funnel' | 'diagonal' | 'island' | 'avenue' | 'lane' | 'ramp' | 'ice' | 'fences' | 'ball' | 'cat' | 'clearing';
+type Piece = 'rails' | 'gates' | 'slalom' | 'funnel' | 'diagonal' | 'island' | 'avenue' | 'lane' | 'ramp' | 'ice' | 'fences' | 'ball' | 'cat' | 'clearing';
 /** What a row is made of: pines alone, or a low fence with pines along it. */
 type Look = 'pines' | 'fence';
 
 /** Distance from which each new thing appears. */
-const DEBUTS: [Piece, number][] = [['ice', 400], ['fences', 720], ['ball', 1080], ['cat', 1500]];
-const WOODS: [Piece, number][] = [['gates', 26], ['slalom', 20], ['funnel', 16], ['diagonal', 18], ['island', 20], ['avenue', 14], ['lane', 22]];
-const SETS: [Piece, number][] = [['ramp', 60], ['ice', 12], ['fences', 16], ['ball', 18], ['cat', 14]];
+const DEBUTS: [Piece, number][] = [['rails', 170], ['ice', 400], ['fences', 720], ['ball', 1080], ['cat', 1500]];
+const WOODS: [Piece, number][] = [['gates', 26], ['slalom', 20], ['funnel', 16], ['diagonal', 18], ['island', 20], ['avenue', 14], ['lane', 22], ['rails', 26]];
+const SETS: [Piece, number][] = [['ramp', 60], ['rails', 70], ['ice', 12], ['fences', 16], ['ball', 18], ['cat', 14]];
 
 export class Sim {
   // Skier. The p* fields hold the previous step, for render interpolation.
@@ -408,6 +423,11 @@ export class Sim {
   private lastTrick: Trick = Trick.None;
   private onRamp = false;
   private rampAlt = 0;
+  /** What the skis are sliding along, if anything, and for how many metres so far. */
+  riding: Ent | null = null;
+  slid = 0;
+  grindCount = 0;
+  private lastRail = 0; // the run that already counted for the combo
   private trickRand = mulberry(1);
 
   // Score
@@ -461,7 +481,7 @@ export class Sim {
       this.ents.push({
         slot: i, serial: 0, kind: Kind.Pine, x: 0, s: 0, alt: 0, r: 0, hw: 0, hl: 0, h: 0,
         scale: 1, rot: 0, alive: false, passed: false, pace: 0, meet: 0, off: 0, drift: 0, lead: 0, lean: 0,
-        turn: 0, group: 0, close: 0, over: false,
+        turn: 0, ride: false, dip: 0, group: 0, close: 0, over: false,
       });
     }
   }
@@ -516,7 +536,8 @@ export class Sim {
     this.landing = 'none';
     this.deep = this.cliffCount = this.zoneCount = 0;
     this.prep = this.prepLeft = this.rest = this.stale = this.tapLeft = this.wobble = this.trickCount = 0;
-    this.rampAlt = 0;
+    this.rampAlt = this.slid = this.grindCount = this.lastRail = 0;
+    this.riding = null;
     this.trick = this.lastTrick = Trick.None;
     this.landed.length = 0;
 
@@ -580,7 +601,7 @@ export class Sim {
     this.grounded = true;
     this.crashed = this.big = this.onRamp = this.onIce = this.inPowder = false;
     this.crashedInto = null;
-    this.over = null;
+    this.over = this.riding = null;
     this.trick = Trick.None;
     this.landed.length = 0;
     this.prep = this.prepLeft = this.tapLeft = this.rest = this.wobble = this.deep = 0;
@@ -655,8 +676,11 @@ export class Sim {
     const push = this.burst > 0.3 && wanted > this.speed ? 3.5 : this.time < 2 ? 1.7 : 1.2;
     this.speed += (wanted - this.speed) * (1 - Math.exp(-push * dt));
     if (this.stopAt) this.speed = Math.min(this.speed, Math.sqrt(2 * BRAKES * Math.max(0, this.stopAt - this.s)));
-    this.x += this.speed * Math.sin(this.heading) * dt;
-    this.s += this.speed * Math.cos(this.heading) * dt;
+    if (this.riding) this.slideOn(this.riding, dt);
+    else {
+      this.x += this.speed * Math.sin(this.heading) * dt;
+      this.s += this.speed * Math.cos(this.heading) * dt;
+    }
     this.deep = Math.max(0, this.deep - dt);
 
     // Deep snow at the edges pushes back instead of killing.
@@ -711,6 +735,79 @@ export class Sim {
       this.alt = this.rampAlt;
       this.touchdown();
     }
+  }
+
+  // --- Sliding ---------------------------------------------------------------
+
+  /** Height of the top of a line, from its start (-hw) to its end (hw). */
+  private topOf(e: Ent, along: number) {
+    return e.h - e.dip * clamp(0.5 - along / (2 * e.hw), 0, 1);
+  }
+
+  /** Gets on a rail or a fence: coming down on it, or straight from the snow where it starts low. */
+  private grabs(e: Ent) {
+    const cos = Math.cos(e.turn), sin = Math.sin(e.turn), dx = this.x - e.x, ds = this.s - e.s;
+    const along = dx * cos + ds * sin, aside = dx * sin - ds * cos;
+    if (Math.abs(aside) > GRAB_SIDE || along < -e.hw - e.r - SKIER_R - 0.1 || along > e.hw - 0.1) return false;
+    if (Math.abs(this.heading - (Math.PI / 2 - e.turn)) > GRAB_TURN) return false;
+    const top = this.topOf(e, along);
+    if (this.grounded ? top > STEP_UP || this.alt > STEP_UP : this.vy > 0 || this.alt > top + GRAB_OVER || this.alt < top - GRAB_UNDER) return false;
+    if (!this.grounded) this.touchdown(); // tricks done on the way count, and unfinished ones hurt
+    this.prep = this.prepLeft = 0;
+    this.rest = 0.08;
+    this.vy = 0;
+    this.riding = e;
+    this.slid = 0;
+    this.lastNear = e.group;
+    e.passed = true;
+    if (e.group !== this.lastRail) {
+      this.lastRail = e.group;
+      this.grindCount++;
+      this.bumpCombo();
+    }
+    this.hooks.event('grind', e, 0);
+    return true;
+  }
+
+  /** One step along it. The line leads: steering only matters again after getting off. */
+  private slideOn(e: Ent, dt: number) {
+    const cos = Math.cos(e.turn), sin = Math.sin(e.turn), dx = this.x - e.x, ds = this.s - e.s, go = this.speed * dt;
+    const along = dx * cos + ds * sin + go, aside = (dx * sin - ds * cos) * Math.exp(-16 * dt);
+    this.x = e.x + cos * along + sin * aside;
+    this.s = e.s + sin * along - cos * aside;
+    this.slid += go;
+    const way = Math.PI / 2 - e.turn;
+    this.heading = this.lateHeading = way + (this.heading - way) * Math.exp(-14 * dt);
+    this.turnRate = this.lateRate = 0;
+    const top = this.topOf(e, along);
+    this.alt = top + (this.alt - top) * Math.exp(-30 * dt);
+    if (this.combo > 0) this.comboLeft = 1;
+    if (along < e.hw) return;
+
+    // On to the next length of it, if there is one.
+    const endX = e.x + cos * e.hw, endS = e.s + sin * e.hw;
+    for (const i of this.live) {
+      const o = this.ents[i];
+      if (o === e || !o.ride || o.group !== e.group) continue;
+      if (Math.hypot(o.x - Math.cos(o.turn) * o.hw - endX, o.s - Math.sin(o.turn) * o.hw - endS) > 0.3) continue;
+      o.passed = true;
+      this.riding = o;
+      return;
+    }
+    if (this.prepLeft > 0) this.pop(); // a tap at the very last moment is still a trick
+    else this.takeOff(SLIDE_DROP, false);
+  }
+
+  /** Off the line, however it was: this is when it pays. */
+  private getOff() {
+    const { riding, slid } = this;
+    if (!riding) return;
+    this.riding = null;
+    if (slid > 3) this.stale = 0; // whatever comes next is something new
+    this.boost(Math.min(2.4, slid * 0.12));
+    const bonus = Math.round(slid * SLIDE_POINTS) * this.multiplier;
+    this.points += bonus;
+    this.hooks.event('grindEnd', riding, bonus);
   }
 
   // --- Tricks ----------------------------------------------------------------
@@ -772,6 +869,7 @@ export class Sim {
   }
 
   private takeOff(vy: number, big: boolean) {
+    this.getOff();
     this.grounded = false;
     this.big = big;
     this.vy = vy;
@@ -947,10 +1045,12 @@ export class Sim {
         continue;
       }
 
+      if (e.ride && (this.riding || (!this.shield && this.grabs(e)))) continue;
+
       // A fence is a line at an angle; everything else is upright boxes with round corners.
-      const cos = Math.cos(e.turn), sin = Math.sin(e.turn), isFence = e.kind === Kind.Fence;
-      const gapX = Math.max(0, (isFence ? Math.abs(aside * cos + ds * sin) : dx) - e.hw);
-      const gapS = isFence ? Math.abs(ds * cos - aside * sin) : Math.max(0, Math.abs(ds) - e.hl);
+      const cos = Math.cos(e.turn), sin = Math.sin(e.turn), isAngled = isLine(e.kind);
+      const gapX = Math.max(0, (isAngled ? Math.abs(aside * cos + ds * sin) : dx) - e.hw);
+      const gapS = isAngled ? Math.abs(ds * cos - aside * sin) : Math.max(0, Math.abs(ds) - e.hl);
       const gap = Math.hypot(gapX, gapS);
       e.close = Math.min(e.close, gap);
       if (gap < reach) {
@@ -975,7 +1075,7 @@ export class Sim {
       }
     }
     this.onRamp = this.grounded && this.rampAlt > 0;
-    if (this.grounded) {
+    if (this.grounded && !this.riding) {
       if (leftRamp) {
         leftRamp.passed = true;
         this.takeOff(LAUNCH, true);
@@ -1019,7 +1119,8 @@ export class Sim {
     e.r = shape.r * (kind === Kind.Pine ? 1 : scale);
     e.hw = shape.hw * (kind === Kind.Ice ? scale : 1);
     e.hl = (shape.hl ?? 0) * scale;
-    e.pace = e.turn = e.group = 0;
+    e.pace = e.turn = e.group = e.dip = 0;
+    e.ride = false;
     e.lean = kind === Kind.Ramp || kind === Kind.Ice || kind === Kind.Cat ? centerSlope(s) : 0;
     e.h = shape.h * scale;
     e.scale = scale;
@@ -1341,6 +1442,42 @@ export class Sim {
     return true;
   }
 
+  /**
+   * A rail, or a fence with no trees in it, down the middle of the piste: something to slide
+   * along. The safe line goes beside it. Rails start down on the snow; a fence takes a hop.
+   */
+  private rails(limit: number, debut: boolean) {
+    const { s, p } = this.tip, v = coursePace(s), d = difficulty(s), late = lateness(s);
+    const isRail = debut || this.rand() < 0.62, count = isRail && !debut && this.rand() < 0.15 + 0.5 * late ? 2 : 1;
+    const rest = v * 0.8, n = Math.round((v * mix(0.85, 1.05, d) * (count > 1 ? 0.75 : 1)) / 2.2), long = n * 2.2, gap = v * 0.55, after = v * 0.75;
+    if (s + rest + long * count + gap * (count - 1) + after > limit) return false;
+    const side = Math.sign(p) || this.side;
+    this.go(rest, side * 2.5);
+    const from = this.tip.s, to = from + long * count + gap * (count - 1);
+    this.go(to - from, this.tip.p);
+    this.go(after, this.tip.p * 0.8);
+    const kind = isRail ? Kind.Rail : Kind.Fence, away = Math.max(2.5, this.berth(from, SHAPE[kind].r) + 0.4, this.berth(to, SHAPE[kind].r) + 0.4);
+    const at = (z: number) => this.pathAt(z) - side * away;
+    for (let k = 0; k < count; k++) {
+      const start = from + k * (long + gap), group = ++this.groups;
+      for (let i = 0; i < n; i++) {
+        const s0 = start + i * 2.2, s1 = s0 + 2.2, mid = (s0 + s1) / 2, x0 = centerX(s0) + at(s0), x1 = centerX(s1) + at(s1);
+        if (this.tracked(at(mid), mid, 1)) return true;
+        const hw = Math.hypot(x1 - x0, s1 - s0) / 2, turn = Math.atan2(s1 - s0, x1 - x0);
+        const e = this.add(kind, (x0 + x1) / 2 - centerX(mid), mid, 1, 0, 0, { group, turn, hw, hl: hw * Math.sin(turn), ride: true, dip: isRail && i === 0 ? SHAPE[kind].h : 0 });
+        if (!e) return true;
+      }
+      const gems = Math.min(6, Math.floor(long / 3));
+      for (let i = 0; i < gems; i++) {
+        const z = start + mix(2.5, long - 0.8, i / Math.max(1, gems - 1));
+        this.add(Kind.Gem, at(z), z, 1, i * 0.5, SHAPE[kind].h + 0.9);
+      }
+    }
+    // Now and then somebody made of snow waits at the end of it.
+    if (this.rand() < 0.45) this.add(Kind.Snowman, at(to) * 0.9, to + v * 0.55, 0.9 + this.rand() * 0.2, this.rand() * 6.28);
+    return true;
+  }
+
   private ice(limit: number, debut: boolean) {
     const { s: from, p } = this.tip, v = coursePace(from), late = lateness(from), gap = v * 0.8, s = from + gap;
     const count = !debut && this.rand() < 0.2 + late * 0.6 ? 2 : 1, end = s + v * 0.7 * count;
@@ -1502,6 +1639,7 @@ export class Sim {
       case 'avenue': return this.avenue(limit);
       case 'lane': return this.lane(limit);
       case 'ramp': return this.ramp(limit);
+      case 'rails': return this.rails(limit, debut);
       case 'ice': return this.ice(limit, debut);
       case 'fences': return this.fences(limit, debut);
       case 'ball': return this.rolling(limit, Kind.Ball);

@@ -179,6 +179,19 @@ export function fence() {
   return b.build();
 }
 
+/** Two metres of rail to slide along. The posts go deep: the first one starts down on the snow. */
+export function rail() {
+  const b = new Builder();
+  for (const x of [-0.55, 0.55]) {
+    b.add(tube(0.05, 0.06, 1.3, 6), '#33475c', [x, -0.12, 0]);
+    b.add(rough(ball(0.19, 0), 0.05, 8), SNOW, [x, 0, 0], { scale: [1.2, 0.6, 1.2] });
+  }
+  b.add(box(2.03, 0.05, 0.17), '#e4483a', [0, 0.5, 0]);
+  b.add(tube(0.085, 0.085, 2.03, 8), '#ffc93a', [0, 0.56, 0], { rot: [0, 0, Math.PI / 2], glow: 0.35 });
+  b.add(tube(0.092, 0.092, 0.3, 8), '#ffffff', [0, 0.56, 0], { rot: [0, 0, Math.PI / 2], glow: 0.35 });
+  return b.build();
+}
+
 /** Rolling snowball, centred on itself. What sticks to it shows the spin. */
 export function snowball() {
   const b = new Builder();
@@ -219,27 +232,21 @@ const flat = (...pts: V3[]) => {
   return g;
 };
 
-/** Ice: a fan of triangles that the shader lays on the terrain. */
+/** Ice: a fan of triangles that the shader lays on the terrain and paints. */
 export function ice() {
   const b = new Builder();
-  const r = mulberry(17), n = 16, rings = [0, 0.45, 0.8, 1];
-  const edge = Array.from({ length: n }, () => 0.88 + r() * 0.14);
+  // Wider than the ice itself: the shader draws its uneven edge.
+  const n = 16, rings = [0, 0.45, 0.8, 1.2];
   const at = (ring: number, i: number): V3 => {
-    const a = (i / n) * Math.PI * 2, k = rings[ring] * (ring > 1 ? edge[i % n] : 1);
+    const a = (i / n) * Math.PI * 2, k = rings[ring];
     return [Math.cos(a) * k * 2.5, 0, Math.sin(a) * k * 3.9];
   };
-  const tones = [['#79cdec', '#8ad6f0'], ['#8fdaf2', '#7fd0ee'], ['#d9f6ff', '#c8f0fc']];
   for (let ring = 0; ring < 3; ring++) {
     for (let i = 0; i < n; i++) {
-      const color = tones[ring][(i * 7 + ring) % 3 ? 0 : 1];
       const a = at(ring, i), c = at(ring, i + 1), d = at(ring + 1, i), e = at(ring + 1, i + 1);
-      if (ring) b.add(flat(a, c, d), color, [0, 0, 0], { glow: 0.42 });
-      b.add(flat(c, e, d), color, [0, 0, 0], { glow: 0.42 });
+      if (ring) b.add(flat(a, c, d), SNOW);
+      b.add(flat(c, e, d), SNOW);
     }
-  }
-  // Glints
-  for (const [x, z, l] of [[-0.9, -0.6, 1.5], [-0.55, -0.3, 0.9], [0.8, 0.9, 1.7], [1.15, 1.2, 0.8], [0.1, -2, 1]]) {
-    b.add(flat([x, 0.02, z - l / 2], [x - 0.1 + l * 0.3, 0.02, z + l / 2], [x + 0.14 + l * 0.3, 0.02, z + l / 2]), '#ffffff', [0, 0, 0], { glow: 0.8 });
   }
   return b.build();
 }
@@ -380,7 +387,7 @@ export function liftTower() {
 export const cable = () => new Builder().add(new BoxGeometry(0.075, 0.075, 1), '#2b3d50').build();
 
 export const OBSTACLES: Record<number, () => BufferGeometry> = {
-  [Kind.Pine]: pine, [Kind.Log]: log, [Kind.Fence]: fence, [Kind.Ball]: snowball, [Kind.Cat]: snowcat,
+  [Kind.Pine]: pine, [Kind.Log]: log, [Kind.Fence]: fence, [Kind.Rail]: rail, [Kind.Ball]: snowball, [Kind.Cat]: snowcat,
   [Kind.Snowman]: snowman, [Kind.Ramp]: ramp, [Kind.Gem]: gem, [Kind.Ice]: ice,
 };
 

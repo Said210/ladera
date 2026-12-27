@@ -3,7 +3,7 @@
 // what they should feel. Moving obstacles need no agreement between skiers: they first
 // appear further down than a race goes.
 import { LOOKS } from './models';
-import { Kind, STEP, Sim, TRICKS, Trick, centerX, groundY, type Ent, type EventName } from './sim';
+import { Kind, STEP, isLine, Sim, TRICKS, Trick, centerX, groundY, type Ent, type EventName } from './sim';
 import type { Sound } from './audio';
 import type { Pose } from './skier';
 import { ENOUGH, READY, TOGETHER } from './lift';
@@ -363,6 +363,14 @@ export class Tv {
       case 'launch':
         this.cue('launch', 250, () => sound.launch());
         break;
+      case 'grind':
+        r.actor.skier.land(false);
+        this.cue('clank', 120, () => sound.clank(e!.kind === Kind.Rail));
+        this.tell(r, News.Land, 0.35);
+        break;
+      case 'grindEnd':
+        if (sim.slid > 6) this.shout(r, `¡${Math.round(sim.slid)} m sobre ${e!.kind === Kind.Rail ? 'el riel' : 'la cerca'}!`);
+        break;
       case 'hop':
         view.burst(sim.x, y, sim.s, 7, 2.4, sim.speed * 0.5);
         this.cue('hop', 90, () => sound.hop());
@@ -398,7 +406,7 @@ export class Tv {
 
   private fall(r: Racer, e: Ent) {
     const { sim, pose, actor } = r, { skier } = actor;
-    const low = e.kind === Kind.Log || e.kind === Kind.Fence;
+    const low = e.kind === Kind.Log || isLine(e.kind);
     Object.assign(pose, { x: sim.x, s: sim.s, alt: sim.alt, heading: sim.heading, speed: sim.speed });
     skier.crash(pose, low, Math.sign(sim.x - e.x) || 1);
     this.view.burst(sim.x, skier.group.position.y, sim.s, 34, 5);
@@ -610,6 +618,7 @@ export class Tv {
         pose.trick = sim.trick;
         pose.trickP = sim.trick >= 0 ? Math.max(0, sim.trickT - STEP * (1 - k)) / sim.trickLen : 0;
         pose.trickDir = sim.trickDir;
+        pose.grind = sim.riding !== null;
         if (r.doing === 'rise') {
           const t = Math.min(1, r.t / RISE_TIME), ease = t * t * (3 - 2 * t);
           pose.x = r.fallX + (sim.x - r.fallX) * ease;
@@ -625,6 +634,7 @@ export class Tv {
       if (dt === 0 || r.doing === 'crash' || this.phase === 'room' || this.phase === 'count') continue;
       actor.tracks.update(pose, sim.inPowder);
       const { y } = skier.group.position;
+      if (pose.grind && sim.riding) { view.scrape(pose, y, sim.riding.kind === Kind.Rail, dt); continue; }
       if (!wasGrounded && pose.grounded && r.doing === 'done') skier.land(false);
       if (pose.grounded && Math.random() < dt * (8 + Math.abs(pose.turnRate) * 18) * Math.min(1, pose.speed / 14)) {
         const side = -Math.sign(pose.heading) || 1;

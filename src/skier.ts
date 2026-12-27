@@ -24,6 +24,8 @@ export interface Pose {
   /** Progress of the trick, 0..1. */
   trickP: number;
   trickDir: number;
+  /** Sliding along a rail or a fence. */
+  grind?: boolean;
   /** On the chairlift: how much it is sitting, 0..1, how far it is turned away from its heading, and the swing. */
   sit?: number;
   face?: number;
@@ -74,6 +76,8 @@ export class Skier {
   private crouch = 0.3;
   private air = 0;
   private squash = 0;
+  private grind = 0; // how far turned across a rail, and to which side
+  private grindDir = 1;
   private hold = 0; // how far into a trick's pose
   private pose: Trick = Trick.None;
   private poseDir = 1;
@@ -199,7 +203,7 @@ export class Skier {
     });
     this.crashT = -1;
     this.sit = 0;
-    this.lean = this.air = this.squash = this.hold = 0;
+    this.lean = this.air = this.squash = this.hold = this.grind = 0;
     this.pose = Trick.None;
     this.pivot.rotation.set(0, 0, 0);
     this.stars.visible = false;
@@ -282,9 +286,33 @@ export class Skier {
       this.skis[i].position.set(s * (0.17 + spread * 0.05), this.air * 0.06, inside * 0.3);
       this.skis[i].rotation.set(-spread * 0.22, s * -0.02 - s * spread * 0.16, 0);
     }
+    if (p.grind && this.grind < 0.05) this.grindDir = p.trickDir;
+    this.grind = damp(this.grind, p.grind ? 1 : 0, p.grind ? 13 : 10, dt);
+    if (this.grind > 0.01) this.balance(this.grind, p, slope);
     this.perform(dt, p, hipY);
     if (p.wobble > 0) this.stagger(p.wobble);
     if (sit > 0) this.seat(sit, p, viewDir);
+  }
+
+  /** Across a rail: skis over it, knees bent, arms out, and the eyes on where it ends. */
+  private balance(k: number, p: Pose, slope: number) {
+    const lerp = (a: number, b: number) => a + (b - a) * k, t = this.time, g = this.group.rotation, d = this.grindDir;
+    const across = 1.2 * k * d, sway = Math.sin(t * 7.3) * 0.09 + Math.sin(t * 4.1 + 1) * 0.07 + p.steer * 0.16;
+    g.y += across;
+    // Turned like this, the slope is as much to the side as ahead.
+    g.x = lerp(g.x, slope * Math.cos(across));
+    g.z = lerp(g.z, slope * Math.sin(across) + sway * 0.5);
+    this.hips.position.y -= 0.1 * k;
+    this.torso.rotation.set(lerp(this.torso.rotation.x, 0.34), lerp(this.torso.rotation.y, -0.55 * d), lerp(this.torso.rotation.z, -sway * 1.3));
+    this.head.rotation.set(lerp(this.head.rotation.x, -0.1), lerp(this.head.rotation.y, -0.6 * d), 0);
+    for (let i = 0; i < 2; i++) {
+      const s = i ? 1 : -1;
+      this.legs[i].position.x = lerp(this.legs[i].position.x, s * 0.25);
+      this.legs[i].rotation.z = lerp(this.legs[i].rotation.z, s * 0.16);
+      this.legs[i].scale.y -= 0.1 * k;
+      this.skis[i].position.x = lerp(this.skis[i].position.x, s * 0.29);
+      this.arms[i].rotation.set(lerp(this.arms[i].rotation.x, -0.2), 0, lerp(this.arms[i].rotation.z, s * (1.35 + s * sway * 2.2)));
+    }
   }
 
   /** On a chair of the lift: hands on the bar, legs and skis hanging. */

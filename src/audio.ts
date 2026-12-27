@@ -10,6 +10,7 @@ export class Sound {
   private noise!: AudioBuffer;
   private wind!: { gain: GainNode; filter: BiquadFilterNode };
   private carve!: { gain: GainNode; filter: BiquadFilterNode };
+  private scrape!: { gain: GainNode; filter: BiquadFilterNode };
   private nextPluck = 0;
   private nextTune = 0;
   private isWanted = false; // it should be sounding now, whatever the browser says
@@ -105,6 +106,7 @@ export class Sound {
     }
     this.wind = this.loop('bandpass', 320, 0.6);
     this.carve = this.loop('highpass', 2600, 0.4);
+    this.scrape = this.loop('bandpass', 1500, 7);
     this.nextPluck = ctx.currentTime + 1.5;
     this.nextTune = 0;
   }
@@ -141,7 +143,7 @@ export class Sound {
   }
 
   /** Continuous sounds. speed 0..1, carve 0..1. */
-  ride(speed: number, carve: number, grounded: boolean, calm: boolean) {
+  ride(speed: number, carve: number, grounded: boolean, calm: boolean, grind: '' | 'metal' | 'wood' = '') {
     const ctx = this.ctx;
     if (!ctx || ctx.state !== 'running') return;
     const t = ctx.currentTime;
@@ -150,6 +152,9 @@ export class Sound {
     this.wind.filter.frequency.setTargetAtTime(240 + speed * 620 + (grounded ? 0 : 260), t, 0.15);
     this.carve.gain.gain.setTargetAtTime(grounded ? speed * 0.012 + carve * carve * 0.11 : 0, t, 0.035);
     this.carve.filter.frequency.setTargetAtTime(3300 - carve * 1300, t, 0.05);
+    // Skis over a rail ring; over a fence they rattle.
+    this.scrape.gain.gain.setTargetAtTime(grind ? (grind === 'metal' ? 0.42 : 0.3) * (0.8 + 0.2 * Math.sin(t * 43)) : 0, t, grind ? 0.02 : 0.05);
+    this.scrape.filter.frequency.setTargetAtTime(grind === 'wood' ? 620 + speed * 200 + 90 * Math.sin(t * 60) : 1500 + speed * 900 + 120 * Math.sin(t * 9), t, 0.04);
     // Sparse plucks, like a music box somewhere up the mountain.
     if (t > this.nextPluck) {
       const step = Math.floor(Math.random() * 6);
@@ -216,6 +221,13 @@ export class Sound {
   }
   launch() { if (this.live) this.hiss('bandpass', 400, 1700, 0.35, 0.4); }
   land() { if (this.live) { this.thump(120, 0.4, 0.2); this.hiss('lowpass', 1800, 300, 0.4, 0.28); } }
+  /** The skis meet a rail, or the top of a fence. */
+  clank(isMetal: boolean) {
+    if (!this.live) return;
+    const t = this.ctx!.currentTime;
+    this.thump(isMetal ? 240 : 150, 0.3, 0.12);
+    if (isMetal) for (const [freq, volume] of [[1245, 0.05], [1873, 0.03], [2790, 0.018]]) this.chime(freq, volume, 0.5, t);
+  }
   hop() { if (this.live) { this.thump(190, 0.16, 0.1); this.hiss('highpass', 1500, 4200, 0.13, 0.16); } }
   /** One whoosh per turn: spins are bright, flips deeper, poses just a breath. */
   trick(turns: number, low: boolean, length: number) {
