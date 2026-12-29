@@ -429,8 +429,22 @@ export const OBSTACLES: Record<number, () => BufferGeometry> = {
 
 const PANTS = '#21435f', SKIN = '#f0b48c', CREAM = '#fff4e2';
 
+/** How far down the tail of a scarf goes, in rows of the ribbon that skier.ts draws. */
+export const SCARF_ROWS = 10;
+export type Ears = 'bear' | 'fox' | 'horns' | 'flaps';
+/** band: the part around the head, or the inside of the ears of a furry one. */
+export interface Hat { color: string; band: string; top: string; ears?: Ears }
+/** rows: the colour of each row of the tail, from the neck to the tip. */
+export interface Scarf { color: string; rows: string[]; isFurry?: boolean }
+/** A coat of long hair: the chest, and the hem, cuffs and mittens. */
+export interface Fur { belly: string; ends: string }
+
 /** What sets one skier apart from another: the jacket, its darker parts, and the hat, scarf and skis. */
-export interface Look { coat: string; dark: string; trim: string }
+export interface Look {
+  coat: string; dark: string; trim: string;
+  /** Only for clothes that were bought. Without them everything is plain and matches trim. */
+  fur?: Fur; hat?: Hat; scarf?: Scarf;
+}
 /** By number of player in a party. The first one is who skis alone. */
 export const LOOKS: Look[] = [
   { coat: '#ffb81f', dark: '#ee9410', trim: '#e8432f' },
@@ -494,38 +508,105 @@ export function leg() {
     .build();
 }
 
-export function torso({ coat, dark, trim }: Look) {
+/** A ring of locks of hair hanging from a round part: r at height y, and how far the tips stick out. */
+interface Ring { y: number; r: number; n: number; long: number; wide: number; out: number }
+/** Adds rings of hair. tint gets the angle of each lock, 0 at the front, and its ring; null leaves it out. */
+function shag(b: Builder, rings: Ring[], tint: (angle: number, ring: number) => string | null, at: V3 = [0, 0, 0], opts: { rot?: V3; scale?: V3 } = {}) {
+  rings.forEach(({ y, r, n, long, wide, out }, ring) => {
+    for (let i = 0; i < n; i++) {
+      // Each ring covers the gaps of the one below it.
+      const angle = ((i + (ring % 2) / 2) / n) * Math.PI * 2, color = tint(angle > Math.PI ? angle - Math.PI * 2 : angle, ring);
+      if (!color) continue;
+      const size = long * (0.88 + 0.24 * ((i * 7 + ring * 3) % 5) / 4);
+      const lock = new ConeGeometry(wide, size, 4, 1, true).rotateX(Math.PI - out).translate(0, y - size * 0.3, r).rotateY(angle);
+      b.add(lock, color, at, opts);
+    }
+  });
+}
+
+export function torso({ coat, dark, trim, fur, scarf }: Look) {
   const b = new Builder();
   b.add(tube(0.26, 0.3, 0.3, 8), PANTS, [0, 0.06, 0], { scale: [1, 1, 0.8] });
-  b.add(tube(0.23, 0.33, 0.62, 8), coat, [0, 0.42, 0], { scale: [1.05, 1, 0.82] });
-  b.add(tube(0.335, 0.34, 0.09, 8), dark, [0, 0.14, 0], { scale: [1.05, 1, 0.82] });
-  b.add(box(0.06, 0.5, 0.04), CREAM, [0, 0.4, 0.24], { rot: [-0.13, 0, 0] });
+  if (fur) {
+    const scale: V3 = [1.05, 1, 0.85];
+    b.add(tube(0.23, 0.34, 0.66, 10), dark, [0, 0.42, 0], { scale });
+    shag(b, [
+      { y: 0.16, r: 0.34, n: 13, long: 0.24, wide: 0.1, out: 0.32 },
+      { y: 0.31, r: 0.315, n: 12, long: 0.25, wide: 0.1, out: 0.36 },
+      { y: 0.46, r: 0.285, n: 11, long: 0.25, wide: 0.1, out: 0.4 },
+      { y: 0.61, r: 0.25, n: 10, long: 0.25, wide: 0.1, out: 0.45 },
+    ], (angle, ring) => (Math.abs(angle) < 0.62 ? fur.belly : ring === 0 ? fur.ends : ring % 2 ? coat : dark), [0, 0, 0], { scale });
+  } else {
+    b.add(tube(0.23, 0.33, 0.62, 8), coat, [0, 0.42, 0], { scale: [1.05, 1, 0.82] });
+    b.add(tube(0.335, 0.34, 0.09, 8), dark, [0, 0.14, 0], { scale: [1.05, 1, 0.82] });
+    b.add(box(0.06, 0.5, 0.04), CREAM, [0, 0.4, 0.24], { rot: [-0.13, 0, 0] });
+  }
   // Backpack
   b.add(box(0.4, 0.46, 0.2), '#2f7f86', [0, 0.45, -0.3]);
   b.add(box(0.44, 0.13, 0.17), CREAM, [0, 0.74, -0.3]);
   // Scarf knot
-  b.add(tube(0.2, 0.23, 0.15, 8), trim, [0, 0.77, 0]);
+  b.add(tube(0.2, 0.23, 0.15, 8), scarf?.color ?? trim, [0, 0.77, 0]);
+  if (scarf?.isFurry) shag(b, [{ y: 0.79, r: 0.21, n: 11, long: 0.2, wide: 0.085, out: 0.75 }, { y: 0.85, r: 0.18, n: 10, long: 0.17, wide: 0.08, out: 1.05 }], () => scarf.color);
   return b.build();
 }
 
-export function head({ trim }: Look) {
+export function head({ trim, hat }: Look) {
   const b = new Builder();
   b.add(ball(0.25, 1), SKIN, [0, 0.24, 0]);
   b.add(box(0.44, 0.15, 0.14), '#1b2f42', [0, 0.27, 0.19]);
   b.add(box(0.36, 0.1, 0.05), '#59d3df', [0, 0.275, 0.265], { glow: 0.35 });
-  b.add(tube(0.265, 0.285, 0.13, 9), CREAM, [0, 0.39, -0.01]);
-  b.add(tube(0.13, 0.26, 0.2, 9), trim, [0, 0.54, -0.02]);
-  b.add(tube(0.02, 0.13, 0.09, 9), trim, [0, 0.67, -0.03]);
-  b.add(ball(0.11, 0), CREAM, [0, 0.77, -0.04]);
+  if (hat?.ears) return furHat(b, hat, hat.ears).build();
+  const { color, band, top } = hat ?? { color: trim, band: CREAM, top: CREAM };
+  b.add(tube(0.265, 0.285, 0.13, 9), band, [0, 0.39, -0.01]);
+  b.add(tube(0.13, 0.26, 0.2, 9), color, [0, 0.54, -0.02]);
+  b.add(tube(0.02, 0.13, 0.09, 9), color, [0, 0.67, -0.03]);
+  b.add(ball(0.11, 0), top, [0, 0.77, -0.04]);
   return b.build();
 }
 
+/** A furry one, warm down to the cheeks, with the ears of some animal. */
+function furHat(b: Builder, { color, band, top }: Hat, ears: Ears) {
+  b.add(tube(0.265, 0.285, 0.14, 9), color, [0, 0.4, -0.02]);
+  b.add(tube(0.17, 0.265, 0.15, 9), color, [0, 0.54, -0.02]);
+  b.add(tube(0.03, 0.17, 0.08, 9), color, [0, 0.65, -0.02]);
+  // Nothing over the goggles.
+  shag(b, [
+    { y: 0.28, r: 0.25, n: 11, long: 0.24, wide: 0.09, out: 0.3 },
+    { y: 0.42, r: 0.265, n: 11, long: 0.17, wide: 0.09, out: 0.55 },
+    { y: 0.56, r: 0.2, n: 9, long: 0.18, wide: 0.09, out: 0.85 },
+    { y: 0.67, r: 0.09, n: 6, long: 0.16, wide: 0.08, out: 1.15 },
+  ], (angle, ring) => (ring === 0 && Math.abs(angle) < 1.15 ? null : color), [0, 0, -0.02]);
+  for (const s of [-1, 1]) {
+    if (ears === 'bear') {
+      b.add(ball(0.115, 1), top, [s * 0.21, 0.69, -0.02], { scale: [1, 1, 0.6] });
+      b.add(ball(0.065, 1), band, [s * 0.21, 0.69, 0.045], { scale: [1, 1, 0.5] });
+    } else if (ears === 'fox') {
+      b.add(cone(0.125, 0.32, 4), color, [s * 0.18, 0.74, -0.02], { rot: [0, 0, -s * 0.28], scale: [1, 1, 0.6] });
+      b.add(cone(0.07, 0.17, 4), top, [s * 0.21, 0.845, -0.02], { rot: [0, 0, -s * 0.28], scale: [1, 1, 0.65] });
+      b.add(cone(0.07, 0.19, 4), band, [s * 0.175, 0.71, 0.05], { rot: [0, 0, -s * 0.28], scale: [1, 1, 0.5] });
+    } else if (ears === 'horns') {
+      b.add(tube(0.05, 0.075, 0.16, 6), top, [s * 0.24, 0.63, -0.02], { rot: [0, 0, -s * 0.95] });
+      b.add(cone(0.05, 0.2, 6), top, [s * 0.32, 0.76, -0.02], { rot: [0, 0, -s * 0.12] });
+    } else {
+      b.add(box(0.07, 0.34, 0.2), band, [s * 0.275, 0.2, -0.02], { rot: [0, 0, s * 0.1] });
+    }
+  }
+  // The flap at the front, turned up.
+  if (ears === 'flaps') b.add(box(0.4, 0.19, 0.07), band, [0, 0.49, 0.23], { rot: [-0.22, 0, 0] }).add(ball(0.05, 0), top, [0, 0.5, 0.28]);
+  return b;
+}
+
 /** Arm hanging from the shoulder, with a pole in the hand or without. side: -1 left, 1 right. */
-export function arm(side: number, { coat, dark, trim }: Look, hasPole = true) {
+export function arm(side: number, { coat, dark, trim, fur }: Look, hasPole = true) {
   const b = new Builder();
   b.add(tube(0.1, 0.085, 0.36, 6), coat, [side * 0.05, -0.16, 0.02], { rot: [0, 0, side * 0.28] });
   b.add(tube(0.085, 0.075, 0.34, 6), dark, [side * 0.11, -0.38, 0.13], { rot: [-0.95, 0, 0] });
-  b.add(ball(0.09, 0), trim, [side * 0.11, -0.47, 0.28]);
+  if (fur) {
+    const lock = { long: 0.18, wide: 0.075, out: 0.42 };
+    shag(b, [{ y: -0.08, r: 0.09, n: 7, ...lock }, { y: 0.06, r: 0.1, n: 7, ...lock }, { y: 0.17, r: 0.08, n: 7, ...lock }], (_, ring) => (ring % 2 ? coat : dark), [side * 0.05, -0.16, 0.02], { rot: [0, 0, side * 0.28] });
+    shag(b, [{ y: -0.07, r: 0.08, n: 7, ...lock }, { y: 0.07, r: 0.085, n: 7, ...lock }], (_, ring) => (ring ? coat : fur.ends), [side * 0.11, -0.38, 0.13], { rot: [-0.95, 0, 0] });
+  }
+  b.add(ball(fur ? 0.1 : 0.09, 0), fur?.ends ?? trim, [side * 0.11, -0.47, 0.28]);
   if (!hasPole) return b.build();
   b.add(tube(0.018, 0.018, 1.05, 4), '#22374a', [side * 0.13, -0.72, -0.02], { rot: [0.95, 0, 0] });
   b.add(tube(0.06, 0.06, 0.02, 6), '#22374a', [side * 0.13, -0.98, -0.38], { rot: [0.95, 0, 0] });

@@ -6,6 +6,10 @@ import { PALETTES } from './palette';
 import { Input, hasTouch, tiltPossible, type Control } from './input';
 import { Sound } from './audio';
 import { Board } from './board';
+import { Records } from './records';
+import { Wardrobe } from './clothes';
+import { Shop } from './shop';
+import { offerInstall } from './install';
 import { LOOKS } from './models';
 import { Doing, Friends, ON_BOARD, parking, startX } from './friends';
 import { Lobby, showTime } from './lobby';
@@ -54,7 +58,10 @@ function boot() {
 
 function run(view: View) {
   const input = new Input($('surface'));
-  const board = new Board(store);
+  const records = new Records(store);
+  const board = new Board(store, records);
+  const wardrobe = new Wardrobe(store);
+  view.skier.wear(wardrobe.look());
   const sound = new Sound(store.get('mute') === '1');
   const calmMotion = matchMedia('(prefers-reduced-motion: reduce)');
   view.reducedMotion = calmMotion.matches;
@@ -88,6 +95,7 @@ function run(view: View) {
   let helpUntil = 0, fellAt = -1e9; // the same in a race, in seconds of this page
   let isFirstRace = !isExpert && store.get('raced') !== '1';
   let hasJumped = false;
+  let runGems = 0;
 
   const setState = (next: State) => {
     state = next;
@@ -98,10 +106,10 @@ function run(view: View) {
 
   // --- Interface -------------------------------------------------------------
 
-  const scoreEl = $('score'), distanceEl = $('distance'), comboEl = $('combo'), comboN = $('combo-n'), comboBar = $('combo-bar');
+  const scoreEl = $('score'), distanceEl = $('distance'), comboEl = $('combo'), comboN = $('combo-n'), comboBar = $('combo-bar'), gemsEl = $('run-gems');
   const toastEl = $('toast'), stageEl = $('stage'), puck = $('puck'), knob = puck.firstElementChild as HTMLElement;
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name=theme-color]')!;
-  let shownScore = -1, shownDistance = -1, shownCombo = -1, shownStage = 0, shownInk = '';
+  let shownScore = -1, shownDistance = -1, shownCombo = -1, shownGems = 0, shownStage = 0, shownInk = '';
   let toastTimer = 0;
 
   const toast = (text: string, ms = 2600) => {
@@ -217,6 +225,8 @@ function run(view: View) {
           view.despawn(e!);
           view.sparkle(e!);
           sound.gem(sim.gemRun);
+          runGems++;
+          wardrobe.earn(1);
           break;
         case 'smash':
           view.despawn(e!);
@@ -321,6 +331,9 @@ function run(view: View) {
     const beaten = score > best;
     shortRuns = sim.s < SHORT ? shortRuns + 1 : 0;
     const record = beaten && score >= 100; // the first few tumbles are not a feat
+    const wasFull = records.isFull, place = records.add(score, metres);
+    wardrobe.save();
+    shop.drawPurse();
     if (beaten) {
       best = score;
       store.set('best', String(best));
@@ -331,12 +344,13 @@ function run(view: View) {
     }
     if (record) sound.record();
     toastEl.classList.remove('on');
-    $('over-title').textContent = record ? '¡Nuevo récord!' : sim.s < 150 ? 'Apenas calentabas' : sim.s < 600 ? 'Buena bajada' : '¡Qué bajada!';
+    $('over-title').textContent = record ? '¡Nuevo récord!' : wasFull && place ? `Tu ${place}.ª mejor bajada` : sim.s < 150 ? 'Apenas calentabas' : sim.s < 600 ? 'Buena bajada' : '¡Qué bajada!';
     $('over-title').classList.toggle('record', record);
     $('over-score').textContent = number.format(score);
     $('over-distance').textContent = `${number.format(metres)} m`;
     $('over-combo').textContent = sim.bestCombo ? `×${sim.bestCombo}` : '0';
     $('over-best').textContent = number.format(best);
+    $('over-gems').textContent = `+${number.format(runGems)}`;
     showBest();
     letSleep();
     view.setShot('over');
@@ -360,6 +374,59 @@ function run(view: View) {
     sim.reset(seed);
     loose = null;
     hasJumped = false;
+  };
+
+  /** Back to the first screen, with another piste waiting. */
+  const goHome = () => {
+    board.forgetRun();
+    newCourse();
+    showBest();
+    setState('home');
+    view.setShot('home');
+  };
+
+  const leaveResults = () => {
+    if (state === 'over' && stateTime > 0.6) goHome(); // before, the tap was meant for a trick
+  };
+  /** Out of a paused run. What was done so far counts, as if it had ended there. */
+  const leaveRun = () => {
+    if (state !== 'paused') return;
+    sound.start();
+    view.bigAir = false;
+    view.rush = 0;
+    wantsPractice = false;
+    if (pausedAt === 'run' && !sim.isPractising) {
+      const known = shortRuns, deserved = board.qualifies(sim.score, best);
+      Object.assign(pose, { alt: 0, speed: 0, turnRate: 0, wobble: 0, prep: 0, trick: Trick.None, grind: false, grounded: true });
+      finish();
+      shortRuns = known; // leaving is not falling
+      if (deserved) return; // stays for the name: the results have their own way out
+    }
+    wardrobe.save();
+    shop.drawPurse();
+    goHome();
+  };
+
+  const shop = new Shop(wardrobe, {
+    wear: (look) => view.skier.wear(look),
+    bought() {
+      sound.start(); // it may be the first thing that is tapped
+      sound.near(6);
+    },
+  });
+  /** The clothes are tried on standing at the start, seen from close up. */
+  const openShop = () => {
+    leaveResults();
+    if (state !== 'home') return;
+    view.lift.isPutAway = true;
+    view.setShot('dress');
+    shop.open();
+  };
+  const closeShop = () => {
+    if (!shop.isOpen) return;
+    shop.close();
+    view.lift.isPutAway = false;
+    view.setShot('home');
   };
 
   /** Called straight from a tap so iOS accepts the permission request. */
@@ -393,6 +460,7 @@ function run(view: View) {
     if (isHelped) shortRuns = 0;
     input.begin();
     board.beginRun();
+    runGems = 0;
     shownStage = 0;
     pace = 1;
     acc = 0;
@@ -428,7 +496,7 @@ function run(view: View) {
 
   let isInAir = false;
   /** On a chair, or on the way down from one. Whoever starts is already there on the first screens. */
-  const isOnLift = () => (state === 'count' ? race!.isArriving : state === 'lift' || (state === 'paused' && pausedAt === 'lift')
+  const isOnLift = () => (shop.isOpen ? false : state === 'count' ? race!.isArriving : state === 'lift' || (state === 'paused' && pausedAt === 'lift')
     || (!view.reducedMotion && (state === 'home' || (state === 'party' && !friends.isOn))));
 
   /** A puff of snow and a bend of the knees. */
@@ -505,6 +573,7 @@ function run(view: View) {
       });
     },
     show() {
+      closeShop(); // a link to a party was opened
       if (state !== 'party') {
         setState('party');
         if (!tv.isOn) view.setShot(friends.isOn ? 'over' : 'home');
@@ -574,6 +643,8 @@ function run(view: View) {
       }
       if (!race) return;
       race = null;
+      wardrobe.save();
+      shop.drawPurse();
       if (state !== 'done') { // caught halfway: just standing there
         sim.recover(Math.max(0.1, sim.s));
         view.skier.reset();
@@ -603,12 +674,9 @@ function run(view: View) {
         resize();
       }
       letSleep();
-      view.skier.wear(LOOKS[0]);
-      newCourse();
-      showBest();
+      view.skier.wear(wardrobe.look());
       openSettings(false);
-      setState('home');
-      view.setShot('home');
+      goHome();
     },
     isRacing: () => race !== null || state === 'tv' || state === 'pad',
     savouring: () => (state === 'pad' ? 1600 : state === 'tv' ? 1200 : state === 'done' ? Math.max(0, 2.4 - stateTime) * 1000 : 0),
@@ -624,6 +692,7 @@ function run(view: View) {
 
   function startRace(info: Race, you: number, from: { s: number; finished: boolean } | null) {
     document.body.classList.remove('settings', 'leaving');
+    runGems = 0;
     race = { info, you, nextMove: 0, counted: 9, isConfirmed: false, place: 0, isArriving: false };
     // Whoever comes in late, or comes back, is already at the start line.
     race.isArriving = !from && !view.reducedMotion && info.startsAt - Date.now() > ENOUGH * 1000;
@@ -801,11 +870,16 @@ function run(view: View) {
     toast('Si no se oye en la tele, elígela como salida de sonido en este aparato', 6500);
   });
   // Keep Space for tricks after clicking these with a mouse.
-  for (const id of ['mute', 'pause', 'resume']) $(id).addEventListener('click', (e) => (e.currentTarget as HTMLElement).blur());
+  for (const id of ['mute', 'pause', 'resume', 'pause-home', 'over-home']) $(id).addEventListener('click', (e) => (e.currentTarget as HTMLElement).blur());
   for (const [id, open] of [['exit', true], ['stay', false]] as const) {
     $(id).addEventListener('click', (e) => { (e.currentTarget as HTMLElement).blur(); askToLeave(open); });
   }
   $('quit').addEventListener('click', () => lobby.leave());
+  for (const id of ['home-shop', 'over-shop']) $(id).addEventListener('click', openShop);
+  $('shop-close').addEventListener('click', closeShop);
+  $('over-home').addEventListener('click', leaveResults);
+  $('pause-home').addEventListener('click', leaveRun);
+  offerInstall($('install'), $('install-go'), $('install-how'));
   $('gear').addEventListener('click', () => openSettings(true));
   $('settings-close').addEventListener('click', () => openSettings(false));
   $('practise').addEventListener('click', () => {
@@ -849,18 +923,19 @@ function run(view: View) {
   const roam = (e: KeyboardEvent) => {
     const way = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.code || e.key];
     const isBack = e.key === 'GoBack' || e.key === 'BrowserBack' || e.keyCode === 461 || e.keyCode === 10009;
-    if (isBack && state !== 'home') {
-      if (isInSettings()) openSettings(false);
+    if (isBack && (state !== 'home' || shop.isOpen)) {
+      if (shop.isOpen) closeShop();
+      else if (isInSettings()) openSettings(false);
       else if (state === 'party') $(tv.isOn ? 'tv-leave' : 'choose-back').click();
       else askToLeave(!document.body.classList.contains('leaving'));
       return true;
     }
     if (!way || e.repeat || lobby.isTyping || (state !== 'home' && state !== 'party' && !document.body.classList.contains('leaving'))) return false;
-    const inside = document.body.classList.contains('leaving') ? '#leaving button' : isInSettings() ? '#settings button' : 'button';
+    const inside = document.body.classList.contains('leaving') ? '#leaving button' : isInSettings() ? '#settings button' : shop.isOpen ? '#shop button' : board.isOpen ? '#board button' : 'button';
     const all = [...document.querySelectorAll<HTMLButtonElement>(inside)].filter((b) => {
       const sheet = b.closest('.sheet'); // one that is fading out still looks visible
       return !b.disabled && b.offsetParent && getComputedStyle(b).visibility === 'visible' &&
-        (!sheet || (state === 'home' && !isInSettings() ? sheet.id === 'home' : getComputedStyle(sheet).pointerEvents === 'auto'));
+        (!sheet || (state === 'home' && !isInSettings() && !shop.isOpen ? sheet.id === 'home' : getComputedStyle(sheet).pointerEvents === 'auto'));
     });
     if (!all.length) return false;
     const at = all.indexOf(document.activeElement as HTMLButtonElement);
@@ -873,6 +948,12 @@ function run(view: View) {
     if (isInSettings()) {
       if (roam(e)) { e.preventDefault(); return; }
       if (e.code === 'Escape' || e.code === 'KeyP') openSettings(false);
+      else if (e.code === 'KeyM') $('mute').click();
+      return;
+    }
+    if (shop.isOpen) {
+      if (roam(e)) e.preventDefault();
+      else if (e.code === 'Escape') closeShop();
       else if (e.code === 'KeyM') $('mute').click();
       return;
     }
@@ -903,6 +984,7 @@ function run(view: View) {
 
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
+      wardrobe.save(); // the page may never come back
       pause();
       if (race || state === 'pad') input.release();
       tv.pause(true);
@@ -952,6 +1034,11 @@ function run(view: View) {
     } else if (state !== 'party' && sim.score !== shownScore) scoreEl.textContent = number.format((shownScore = sim.score));
     const metres = Math.floor(race ? Math.min(sim.s, race.info.length) : sim.s);
     if (metres !== shownDistance && state !== 'party') distanceEl.textContent = `${(shownDistance = metres)} m`;
+    if (runGems !== shownGems) {
+      shownGems = runGems;
+      gemsEl.hidden = !runGems;
+      gemsEl.lastElementChild!.textContent = String(runGems);
+    }
     if (sim.combo !== shownCombo) {
       shownCombo = sim.combo;
       comboEl.classList.toggle('on', sim.combo > 1 && !race);
@@ -1138,6 +1225,10 @@ function run(view: View) {
       pose.sit = pose.face = pose.tip = 0;
       pose.size = 1;
     }
+    if (shop.isOpen) {
+      // Turns from side to side, facing whoever is watching.
+      pose.face = Math.atan2(view.viewDir.x, view.viewDir.z) + (view.reducedMotion ? 0.3 : Math.sin(stateTime * 0.9) * 0.85);
+    }
     if (loose) {
       const t = Math.min(1, (loose.t += dt) / HURRY), left = (1 - t) * (1 - t);
       pose.x += loose.x * left;
@@ -1197,3 +1288,10 @@ function run(view: View) {
 }
 
 boot();
+
+// Keeps a copy to play without internet. After loading, so as not to compete with the game itself.
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch((error) => console.warn('No copy for playing offline', error));
+  });
+}

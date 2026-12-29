@@ -78,7 +78,10 @@ export interface Frame {
 }
 
 /** lift: close to whoever comes on a chair. */
-export type Shot = 'home' | 'lift' | 'run' | 'crash' | 'over';
+/** dress: close up, to try clothes on. */
+export type Shot = 'home' | 'lift' | 'run' | 'crash' | 'over' | 'dress';
+/** Metres from the top to the bottom of the picture in a close-up, on a tall screen and on a wide one. */
+const DRESS_TALL = 6.4, DRESS_WIDE = 4.2;
 
 /** Instances packed at the front of the buffer so only live ones are drawn. */
 class Pack {
@@ -412,6 +415,7 @@ export class View {
   private height = 1;
   private speed = 0;
   private zoom = 0.6;
+  private full = 30; // metres from top to bottom of the picture without any zoom
   private anchorY = 0;
   private anchorX = 0;
   private shot: Shot = 'home';
@@ -1425,6 +1429,7 @@ export class View {
   private get isHome() { return this.shot === 'home' || this.shot === 'lift'; }
 
   private zoomFor(shot: Shot) {
+    if (shot === 'dress') return (!this.layout.tall ? DRESS_WIDE : this.height < 720 ? DRESS_TALL * 1.15 : DRESS_TALL) / this.full;
     return shot === 'home' ? 0.7 : shot === 'lift' ? 0.57 : shot === 'run' ? 1 : 0.74;
   }
 
@@ -1438,7 +1443,7 @@ export class View {
 
     // Skier and what it leaves behind
     const { frame } = this;
-    if (!frame) this.skier.update(dt, p, this.isHome ? 0.55 : 0, this.viewDir);
+    if (!frame) this.skier.update(dt, p, this.isHome || this.shot === 'dress' ? 0.55 : 0, this.viewDir);
     if (!frame && dt > 0 && this.skier.crashT < 0 && this.shot === 'run') {
       if (p.grounded && !p.grind) this.spray(p, dt, powder);
       this.touchFlags(p);
@@ -1462,7 +1467,7 @@ export class View {
     // Framing: enough slope ahead for the current speed, whatever the screen shape.
     const upright = layout.tall;
     this.speed = damp(this.speed, this.shot === 'run' ? p.speed : 12, 1.5, realDt);
-    this.zoom = damp(this.zoom, this.zoomFor(this.shot), this.shot === 'home' ? 6 : 2.6, realDt);
+    this.zoom = damp(this.zoom, this.zoomFor(this.shot), this.shot === 'home' || this.shot === 'dress' ? 6 : 2.6, realDt);
     const calm = this.shot === 'run' ? 1 : 0;
     // The faster, the higher up the screen: more slope ahead without shrinking everything.
     const fast = Math.min(1, Math.max(0, (this.speed - 18) / 13));
@@ -1470,8 +1475,8 @@ export class View {
     this.push = damp(this.push, this.shot === 'run' && !this.reducedMotion ? this.rush : 0, 4, realDt);
     u.uRush.value = this.reducedMotion || !calm ? 0 : fast * 0.75 + this.push * 0.5;
     this.rushLines.visible = u.uRush.value > 0.02;
-    if (!frame) this.anchorX = damp(this.anchorX, calm ? ax : !this.isHome && !upright ? -0.24 : 0, 2.6, realDt);
-    if (!frame) this.anchorY = damp(this.anchorY, calm ? ay : !this.isHome ? (upright && this.height < 720 ? 0.5 : 0.3) : upright ? -0.2 : -0.36, 2.6, realDt);
+    if (!frame) this.anchorX = damp(this.anchorX, calm ? ax : this.shot === 'dress' ? (upright ? 0 : -0.45) : !this.isHome && !upright ? -0.24 : 0, 2.6, realDt);
+    if (!frame) this.anchorY = damp(this.anchorY, calm ? ay : this.shot === 'dress' ? (upright ? (this.height < 720 ? 0.4 : 0.28) : -0.12) : !this.isHome ? (upright && this.height < 720 ? 0.5 : 0.3) : upright ? -0.2 : -0.36, 2.6, realDt);
 
     // On tall screens the slope leaves by the side, so at speed the camera also looks straighter down it.
     // It also turns with the piste, looking well ahead so that it does so slowly.
@@ -1487,6 +1492,7 @@ export class View {
       (ahead * fx * 2) / ((1 + Math.abs(ax)) * aspect),
       layout.minW / aspect,
     );
+    this.full = full;
     this.punch = damp(this.punch, 0, 5, realDt);
     this.closeUp = damp(this.closeUp, this.bigAir && !this.reducedMotion ? 1 : 0, 5, realDt);
     const body = frame ? this.focus : this.skier.group.position;

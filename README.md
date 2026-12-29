@@ -17,11 +17,15 @@ Un juego de esquí en miniatura para el navegador, pensado para el teléfono. Ba
 - **Con la distancia** hay más curvas, pasos más angostos, un ritmo más apretado y piezas más largas, y aparecen cosas nuevas, de una en una: hielo (400 m), cercas de lado a lado (720 m), bolas de nieve (1080 m) y pisanieves (1500 m).
 - **Pueblitos** cada 500 m, desde los 250, con casas, luces y gente que celebra. También hay público en los arcos, las rampas, los barrancos y la meta.
 - **Letreros** cada 100 m, un arco cada 500 m y una línea dorada donde llegó tu mejor bajada.
+- **Gemas y ropa:** las gemas que recoges se guardan en el aparato, también las de las carreras en tu celular. En «Ropa» (en el inicio y al terminar una bajada) se cambian por abrigos, gorros y bufandas, de colores o de peluche: oso, zorro, panda, oso polar y yeti. Tocar algo te lo prueba y solo se queda lo que compras. Es puro adorno, no cambia la bajada. Con amigos cada quien lleva el color que le toca, para saber quién es quién.
+- **Volver al inicio:** desde la pausa o al terminar una bajada, por ejemplo para jugar con amigos. Si sales a media bajada, los puntos, los metros y las gemas que llevabas cuentan igual.
+- **Tus bajadas:** el botón «Top 5» muestra también tus cinco mejores en este aparato, con día y distancia, aunque no haya internet.
 - **Top 5** compartido, con nombres de cuatro letras. Solo se guarda una bajada que supera tu propio récord y entra a la tabla, con una fila por jugador y por nombre. El teléfono recuerda al jugador con un identificador al azar. Si el servidor no responde, el juego sigue igual.
+- **Sin internet:** después de la primera visita el juego queda guardado en el aparato y abre sin conexión. También se puede instalar, desde Ajustes → «Instalar» si el navegador lo permite; en iPhone esa opción explica cómo (Compartir → «Agregar a inicio»). Tu récord se guarda igual, pero una bajada sin conexión no entra al Top 5, y para jugar con amigos hace falta internet.
 - **Con amigos** hay dos maneras de jugar: «Cada quien en su celular» y «En la tele».
 - **Cada quien en su celular:** una carrera de 1,000 m entre 2 y 8 personas, en tiempo real. Alguien crea la fiesta y comparte el código de cuatro letras o el enlace (`/#CODIGO`). Todos bajan por la misma pista y se ven con su color y su nombre, pero no chocan entre sí. Una caída cuesta unos 2 segundos. Arriba, una línea muestra cuánto lleva cada quien, y con el botón de la carita se mandan ocho gestos (en computadora, teclas 1 a 8). Si se corta la conexión, sigues bajando y el juego vuelve a entrar solo. Estas carreras no cuentan para el Top 5 ni para tu récord.
 - **En la tele:** una pantalla muestra la carrera y los celulares son los controles, de 1 a 8 personas. Abre la página en la computadora conectada a la tele (o en el navegador de la tele), elige «En la tele» y entren con el QR o el código. Empieza la pantalla (clic, Enter o el OK del control remoto) o el celular de la primera persona. Todos comparten pista y cámara, los pasos son más anchos, y el primero que llega a un muñeco lo revienta para todos. Quien va atrás recibe un poco de ayuda, y quien se queda fuera del cuadro vuelve a la cola del grupo parpadeando. Si un celular se pierde, su esquiador baja solo hasta que regrese. Si se recarga la pantalla, la carrera sigue donde iba. El sonido sale de la pantalla. Conecta por HDMI si puedes: AirPlay y Chromecast agregan un retraso que el juego no puede quitar.
-- **Ajustes** (el engrane del inicio y de la pausa): equipo, control, sonido y nieve que cae. Se recuerdan en cada aparato. Si el aparato va lento, lo primero que se reduce es la nieve que cae, y con ella la luz en el aire.
+- **Ajustes** (el engrane del inicio y de la pausa): equipo, control, sonido, nieve que cae e instalar. Se recuerdan en cada aparato. Si el aparato va lento, lo primero que se reduce es la nieve que cae, y con ella la luz en el aire.
 - **Esquís o snowboard:** se elige en el inicio o en Ajustes. Solo cambia cómo se ve: la pista, la velocidad y los puntos son los mismos. Con amigos y en la tele, cada quien se ve con lo que eligió.
 - **Cámara en la tele:** la pista cruza la pantalla de esquina a esquina, así cabe más camino en una tele 16:9, y se ve desde más arriba, así los árboles tapan menos.
 - **Control:** inclinar el teléfono, deslizar el dedo o mantener un lado, y flechas o A/D en computadora. Espacio inicia y hace trucos, P pausa y M silencia.
@@ -36,6 +40,8 @@ npm run dev        # http://localhost:5190
 npm test           # simula cientos de bajadas y comprueba que siempre haya paso
 npm test -- 300 rails   # solo una parte
 ```
+
+El juego sin conexión solo existe en la versión compilada: `npm run build` y `npm run preview`. Con internet siempre se abre la versión más nueva, para que todos en una carrera tengan la misma pista. La copia se usa si no hay red o si la página tarda más de 3 segundos.
 
 Para usar el top 5 y las fiestas en desarrollo, compila una vez y corre también `npx wrangler dev --port 8790`. Vite le pasa las peticiones de `/api`.
 
@@ -62,6 +68,9 @@ npm run build      # genera dist/, un sitio estático
 | `src/lift.ts` | El telesilla: quién va en cada silla y dónde está en cada momento de la llegada |
 | `src/input.ts`, `src/audio.ts` | Controles y sonido |
 | `src/scores.ts`, `src/board.ts` | Conexión con el top 5 y su interfaz |
+| `src/records.ts` | Las mejores bajadas de este aparato |
+| `src/clothes.ts`, `src/shop.ts` | Catálogo de ropa con sus precios, gemas guardadas, y la tienda |
+| `src/install.ts` | La opción de instalar, según el navegador |
 | `src/party.ts` | Conexión con la fiesta: mensajes, reconexión y validación de todo lo que llega |
 | `src/friends.ts` | Los demás esquiadores: movimiento entre mensajes, nombres, gestos y la línea de avance |
 | `src/lobby.ts` | Pantallas de la fiesta: letras, código, sala, resultados y avisos |
@@ -71,5 +80,6 @@ npm run build      # genera dist/, un sitio estático
 | `src/qr.ts` | Código QR hecho en la página |
 | `src/letters.ts` | Selector de cuatro letras |
 | `src/main.ts` | Flujo del juego e interfaz |
+| `src/sw.js` | Copia del juego para abrirlo sin internet (service worker). `vite.config.ts` le agrega la lista de archivos al compilar |
 | `worker/` | Servidor del top 5 y de las fiestas |
 | `test/course.ts` | Bots que juegan muchas bajadas. Comprueba que siempre haya paso y que la misma semilla dé la misma pista, y que en una carrera sea seguro levantarse tras una caída. También que se pueda subir y bajar de los rieles sin caerse, que salgan de los dos lados y que 1 de cada 5 traiga gemas, y que en la tele se dibuje la misma pista para todos |

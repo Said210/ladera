@@ -41,7 +41,10 @@ button { font: inherit; color: inherit; border: 0; background: none; cursor: poi
 #hud { position: absolute; inset: 0; pointer-events: none; transition: opacity .35s; text-shadow: 0 0 10px var(--halo), 0 0 3px var(--halo); }
 .score { position: absolute; top: calc(var(--top) - 2px); left: var(--left); }
 .score b { display: block; font-size: 46px; font-weight: 400; line-height: 1; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
-.score span { display: block; margin-top: 2px; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.score .sub { display: flex; gap: 12px; margin-top: 2px; }
+.score .sub svg { width: 13px; height: 18px; vertical-align: -3px; margin-right: 3px; }
+.score .sub i { font-style: normal; }
+.score span { display: block; font-size: 17px; font-weight: 600; font-variant-numeric: tabular-nums; }
 #combo { display: flex; align-items: center; gap: 8px; margin-top: 8px; opacity: 0; transition: opacity .2s; }
 #combo.on { opacity: 1; }
 #combo em { font-style: normal; font-size: 24px; font-weight: 600; line-height: 1; min-width: 30px; }
@@ -106,7 +109,7 @@ body:not([data-state='home']) .practice { display: none; }
 .sheet[hidden] { display: none; }
 [data-state='home'] #home, [data-state='paused'] #paused, [data-state='over'] #over, [data-state='broken'] #broken { opacity: 1; visibility: visible; transition: opacity .35s; }
 [data-state='home'] #hud, [data-state='party'] #hud, [data-state='over'] #hud, [data-state='broken'] #hud, [data-state='broken'] .corner { opacity: 0; }
-[data-state='home'] .actions, [data-state='paused'] #paused, [data-state='over'] #over { pointer-events: auto; }
+[data-state='home'] #home .actions, [data-state='paused'] #paused, [data-state='over'] #over { pointer-events: auto; }
 
 #home { justify-content: space-between; }
 #home header { padding: calc(var(--top) + 46px) var(--left) 0; }
@@ -129,6 +132,8 @@ h1 span:nth-child(4) { --i: 3; } h1 span:nth-child(5) { --i: 4; } h1 span:nth-ch
 .tv .gear { display: none; }
 .option { display: flex; align-items: center; justify-content: space-between; gap: 18px; width: min(100%, 330px); }
 .option span { font-size: 19px; text-shadow: 0 0 10px #fffc, 0 0 3px #fffc; }
+/* The last two options are only buttons: on a short screen they share a row. */
+.extras { display: contents; }
 #settings { justify-content: flex-end; background: linear-gradient(transparent 26%, var(--snow) 66%); }
 .settings #settings { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .2s; }
 .settings #settings h2 { margin-bottom: 4px; }
@@ -157,7 +162,7 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
 
 /* Shared top 5 */
 #top { position: absolute; left: calc(var(--left) - 8px); top: calc(var(--top) - 6px); min-height: 46px; padding: 0 10px; font-size: 19px; font-weight: 500; z-index: 4; display: none; }
-.has-top[data-state='home'] #top, .has-top[data-state='over'] #top { display: block; }
+[data-state='home'] #top, [data-state='over'] #top { display: block; }
 #board { position: absolute; inset: 0; z-index: 6; display: grid; place-items: center; padding: var(--top) var(--right) var(--bottom) var(--left); background: #f4f8fa; color: #16324a; opacity: 0; visibility: hidden; transition: opacity .2s, visibility 0s .2s; }
 .board #board { opacity: 1; visibility: visible; transition: opacity .2s; }
 #board > div { display: flex; flex-direction: column; align-items: center; gap: 18px; width: 100%; }
@@ -166,6 +171,11 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
 .table li:only-child:not(:has(span)) { display: block; text-align: center; }
 .table span:nth-child(1) { font-size: 16px; opacity: .75; }
 .table span:nth-child(2) { font-weight: 600; letter-spacing: .12em; }
+/* On this device: place, day, metres and points */
+.table.own li:has(span) { grid-template-columns: 26px 1fr auto 74px; column-gap: 8px; }
+.table.own span:nth-child(2) { font-weight: 500; letter-spacing: 0; font-size: 17px; }
+.table.own span:nth-child(3) { font-size: 16px; opacity: .8; }
+.table.own span:nth-child(4) { text-align: right; font-weight: 600; }
 .table .mine { background: #ffc93a; }
 .table .mine span { opacity: 1; }
 
@@ -210,6 +220,12 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
   .option { width: 312px; }
   .settings #settings h2 { display: none; }
   .settings #settings .actions { gap: 7px; }
+  .extras { display: flex; justify-content: space-between; gap: 8px; width: 312px; }
+  .extras .option { width: auto; }
+  .extras .option > span { display: none; }
+  .extras .soft { padding: 4px 18px 6px; white-space: nowrap; }
+  #install-how { max-width: 312px; font-size: 16px; line-height: 1.15; }
+  .extras:has(+ #install-how:not([hidden])) { display: none; } /* the answer goes where the button was */
   #guide, .racing #guide { left: 25%; bottom: calc(var(--bottom) + 2px); } /* over the trees, not over the piste */
   .settings #settings .go { min-height: 48px; margin-top: 4px; }
   #over { background: linear-gradient(90deg, transparent 34%, var(--snow) 74%); justify-content: center; }
@@ -244,6 +260,59 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
 
 /* Messages about saving may take two lines. */
 #entry-title, #saved-title { text-align: center; text-wrap: balance; }
+
+/* --- Clothes ------------------------------------------------------------- */
+.gem { width: 15px; height: 20px; vertical-align: -3px; }
+.unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.pair { display: flex; gap: 8px; }
+.soft .gem { margin: 0 4px 0 5px; }
+.purse { font-variant-numeric: tabular-nums; }
+#over .pair { margin-bottom: 6px; }
+.entering #over .pair { display: none; }
+#shop { justify-content: flex-end; background: linear-gradient(transparent 40%, var(--snow) 60%); }
+.shop #shop { opacity: 1; visibility: visible; pointer-events: auto; transition: opacity .2s; }
+.shop :is(#home, #top, .corner, #hud) { opacity: 0; visibility: hidden; pointer-events: none; transition: none; }
+.shop #home .actions { pointer-events: none; }
+#shop .actions { gap: 10px; }
+#shop-purse { position: absolute; top: calc(var(--top) + 2px); left: var(--left); font-size: 24px; font-weight: 600; color: #16324a; text-shadow: 0 0 10px #fffc, 0 0 3px #fffc; }
+#shop-purse .gem { width: 19px; height: 25px; vertical-align: -4px; margin-right: 6px; }
+#shop-items { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; width: min(100%, 354px); }
+#shop-items button { display: flex; flex-direction: column; align-items: center; padding: 5px 2px 3px; border-radius: 15px; background: #ffffffc4; box-shadow: 0 1px 3px #16324a2e; color: #16324a; }
+#shop-items button[aria-pressed='true'] { background: #fff; box-shadow: 0 0 0 3px #16324a; }
+#shop-items svg { width: 44px; height: 44px; filter: drop-shadow(0 0 1px #16324a66); }
+#shop-items small { font-size: 15px; line-height: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
+#shop-items .mine small { font-size: 0; }
+#shop-items .mine small::after { content: 'Tuyo'; font-size: 14px; font-weight: 500; }
+#shop-name { font-size: 19px; font-weight: 600; }
+#shop .go { min-width: 0; padding: 6px 24px 8px; font-size: 21px; min-height: 54px; }
+#shop-buy { min-width: 186px; white-space: nowrap; }
+#shop-buy svg { width: 15px; height: 20px; vertical-align: -3px; margin-left: 6px; }
+
+@media (max-height: 620px) and (orientation: portrait) {
+  .extras:has(+ #install-how:not([hidden])) { display: none; }
+  #shop .actions { gap: 7px; padding-bottom: var(--bottom); }
+  #shop-items svg { width: 34px; height: 34px; }
+  #shop .go { min-height: 48px; }
+}
+@media (max-width: 350px) {
+  .control button { min-width: 0; }
+  #over dl { gap: 16px; }
+  #shop-buy { min-width: 150px; }
+}
+/* Beside the skier, not over the skis */
+@media (orientation: landscape) {
+  #shop { justify-content: center; background: linear-gradient(90deg, transparent 38%, var(--snow) 60%); }
+  #shop .actions { align-self: flex-end; width: 400px; padding: 0 calc(var(--right) + 6px) 0 0; }
+}
+@media (min-width: 900px) and (min-height: 600px) and (orientation: landscape) {
+  #shop .actions { margin-right: 8vw; }
+}
+@media (max-height: 520px) and (orientation: landscape) {
+  #shop { justify-content: flex-end; }
+  #shop .actions { gap: 7px; padding-bottom: calc(var(--bottom) - 6px); }
+  #shop-items svg { width: 38px; height: 38px; }
+  #shop .go { min-height: 46px; }
+}
 
 /* --- With friends -------------------------------------------------------- */
 .sprite { position: absolute; width: 0; height: 0; }
@@ -549,7 +618,8 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
 @media (orientation: landscape) and (max-height: 345px) {
   .settings #settings .actions { gap: 5px; }
   .settings #settings h2 { display: none; }
-  .settings #settings .control button { min-height: 38px; }
+  .settings #settings .control button { min-height: 34px; }
+  .extras .soft { min-height: 40px; }
   .settings #settings .go { min-height: 44px; padding-block: 4px 6px; }
   #code-title { display: none; }
   #party #party-title { display: none; }

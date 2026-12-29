@@ -3,11 +3,13 @@ import {
   type ShaderMaterial,
 } from 'three';
 import { SLOPE, Trick, groundY, lipY } from './sim';
-import { Builder, LOOKS, STANCE, arm, head, leg, ski, snowboard, torso, type Look } from './models';
+import { Builder, LOOKS, SCARF_ROWS, STANCE, arm, head, leg, ski, snowboard, torso, type Look } from './models';
 
 const PITCH = Math.atan(SLOPE);
-const NODES = 10;
+const NODES = SCARF_ROWS;
 const SEG = 0.2;
+/** Half the width of a furry scarf along its tail, which ends in a point. */
+const TAIL = [0.1, 0.13, 0.17, 0.2, 0.22, 0.23, 0.23, 0.2, 0.14, 0.03];
 export const SCALE = 1.16;
 
 const damp = (a: number, b: number, rate: number, dt: number) => a + (b - a) * (1 - Math.exp(-rate * dt));
@@ -193,14 +195,21 @@ export class Skier {
     this.reset();
   }
 
-  /** Changes the colours. */
+  /** Changes the clothes. */
   wear(look: Look) {
+    const last = this.look;
     this.look = look;
     this.dress();
+    // Bought clothes are made for this skier alone: trying on many would fill the memory.
+    if (last !== look && !LOOKS.includes(last)) {
+      wardrobe.get(last)?.forEach((geo) => geo.dispose());
+      wardrobe.delete(last);
+    }
     const c = new Color();
     for (let i = 0; i < NODES * 2; i++) {
       const row = i >> 1, stripe = row === NODES - 2 || row === NODES - 4;
-      c.set(look.trim).multiplyScalar(stripe ? 0.66 : 1);
+      if (look.scarf) c.set(look.scarf.rows[row]);
+      else c.set(look.trim).multiplyScalar(stripe ? 0.66 : 1);
       this.scarfCol.setXYZW(i, c.r, c.g, c.b, 0);
     }
     this.scarfCol.needsUpdate = true;
@@ -292,6 +301,11 @@ export class Skier {
     const slope = PITCH - (lipY(p.x, p.s) - lipY(p.x, p.s - 0.5)) * 2;
     g.rotation.x = (p.grounded ? slope : PITCH) * Math.cos(p.heading) * (1 - this.air) + this.air * (0.12 - p.vy * 0.035);
     g.rotation.z = -this.lean;
+    // Standing turned aside, the slope is as much to the side as ahead.
+    if (p.face && p.grounded && !sit) {
+      g.rotation.x = slope * Math.cos(p.face);
+      g.rotation.z = slope * Math.sin(p.face);
+    }
 
     const hipY = 0.84 - crouch * 0.3;
     const wobble = Math.sin(this.time * 9) * 0.012 * (1 - this.air);
@@ -625,7 +639,7 @@ export class Skier {
     for (let i = 0; i < NODES; i++) {
       const o = i * 3, a = Math.max(0, i - 1) * 3, b = Math.min(NODES - 1, i + 1) * 3;
       seg.set(r[b] - r[a], r[b + 1] - r[a + 1], r[b + 2] - r[a + 2]);
-      side.crossVectors(seg, viewDir).normalize().multiplyScalar(0.1 + i * 0.008);
+      side.crossVectors(seg, viewDir).normalize().multiplyScalar(this.look.scarf?.isFurry ? TAIL[i] : 0.1 + i * 0.008);
       const v = i * 6;
       out[v] = r[o] + side.x; out[v + 1] = r[o + 1] + side.y; out[v + 2] = r[o + 2] + side.z;
       out[v + 3] = r[o] - side.x; out[v + 4] = r[o + 1] - side.y; out[v + 5] = r[o + 2] - side.z;

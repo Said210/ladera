@@ -1,4 +1,5 @@
 import { Letters } from './letters';
+import type { Records, Run } from './records';
 import { LETTERS, TOP, isName, isUuid, loadTop, openRun, saveScore, type Row } from './scores';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -15,7 +16,12 @@ export function newUuid() {
   return hex.replace(/^(.{8})(.{4})(.{4})(.{4})/, '$1-$2-$3-$4-');
 }
 
-/** The shared top 5: the table, and the four-letter name after a run that enters it. */
+const day = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short' });
+const oldDay = new Intl.DateTimeFormat('es-MX', { day: 'numeric', month: 'short', year: '2-digit' });
+/** The day of a run, with the year when it is not this one. */
+const dayOf = ({ at }: Run) => (!at ? 'Antes' : (new Date(at).getFullYear() === new Date().getFullYear() ? day : oldDay).format(at));
+
+/** The two top 5: the best runs on this device, and the shared one, with the four-letter name after a run that enters it. */
 export class Board {
   /** null until the server has answered properly at least once. */
   private top: Row[] | null = null;
@@ -28,8 +34,10 @@ export class Board {
   private player: string;
   private saving = false;
   private openedAt = 0;
+  /** Which of the two is shown. */
+  private isShared = true;
 
-  constructor(private memory: Memory) {
+  constructor(private memory: Memory, private records: Records) {
     const saved = memory.get('name');
     this.letters = new Letters($('slots'), $('keys'), LETTERS, [...(isName(saved) ? saved : 'AAAA')], () => this.ready);
     const known = memory.get('player');
@@ -38,6 +46,12 @@ export class Board {
     $('save').addEventListener('click', () => void this.save());
     $('top').addEventListener('click', () => this.show());
     $('board-close').addEventListener('click', () => this.hide());
+    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-board]')) {
+      b.addEventListener('click', () => {
+        this.isShared = b.dataset.board === 'all';
+        this.drawTable();
+      });
+    }
     void this.refresh();
   }
 
@@ -51,9 +65,14 @@ export class Board {
     return this.top !== null && score > previousBest && (this.top.length < TOP || score > this.top[TOP - 1].score);
   }
 
-  beginRun() {
+  /** The last run is behind: whatever was still to come about it does not matter any more. */
+  forgetRun() {
     this.ticket++;
     this.closeEntry();
+  }
+
+  beginRun() {
+    this.forgetRun();
     this.run = openRun();
     if (performance.now() - this.loadedAt > 60_000) void this.refresh();
   }
@@ -79,6 +98,7 @@ export class Board {
   /** Physical keyboard while entering a name. Returns true when the key was used. */
   key(e: KeyboardEvent): boolean {
     if (this.isOpen) {
+      if (e.code !== 'Escape' && document.activeElement?.closest('#board button')) return false; // it presses that button
       if (e.code === 'Escape' || e.code === 'Enter' || e.code === 'Space') { this.hide(); return true; }
       return false;
     }
@@ -154,28 +174,42 @@ export class Board {
   private setTop(rows: Row[]) {
     this.top = rows;
     this.loadedAt = performance.now();
-    document.body.classList.add('has-top');
-    if (this.isOpen) this.fill($('board-list'), rows, -1);
+    if (this.isOpen) this.drawTable();
   }
 
   private show() {
-    if (!this.top) return;
-    this.fill($('board-list'), this.top, -1);
+    if (!this.top) this.isShared = false; // without internet there is still something to see
+    this.drawTable();
     document.body.classList.add('board');
     void this.refresh();
   }
 
   hide() { document.body.classList.remove('board'); }
 
+  private drawTable() {
+    const list = $('board-list'), { runs, latest } = this.records;
+    for (const b of document.querySelectorAll<HTMLButtonElement>('[data-board]')) b.setAttribute('aria-pressed', String((b.dataset.board === 'all') === this.isShared));
+    list.classList.toggle('own', !this.isShared);
+    const farthest = Number(this.memory.get('distance')) || 0;
+    $('board-note').textContent = this.isShared ? 'Las mejores bajadas de todos'
+      : farthest > 0 ? `Lo más lejos que has llegado: ${number.format(farthest)} m` : 'Se guardan en este aparato';
+    if (!this.isShared) {
+      this.write(list, runs.map((run) => [dayOf(run), run.distance ? `${number.format(run.distance)} m` : '', number.format(run.score)]), latest ? runs.indexOf(latest) : -1, 'Aquí van a salir tus mejores bajadas');
+    } else if (this.top) this.fill(list, this.top, -1);
+    else this.write(list, [], -1, 'No hay conexión para ver esta tabla');
+  }
+
   private fill(list: HTMLElement, rows: Row[], mine: number) {
+    this.write(list, rows.map((row) => [row.name, number.format(row.score)]), mine, 'Todavía no hay nadie. Estrena la tabla');
+  }
+
+  private write(list: HTMLElement, rows: string[][], mine: number, empty: string) {
     list.replaceChildren(...rows.map((row, i) => {
       const li = document.createElement('li');
       if (i === mine) li.className = 'mine';
-      for (const text of [String(i + 1), row.name, number.format(row.score)]) {
-        li.appendChild(document.createElement('span')).textContent = text;
-      }
+      for (const text of [String(i + 1), ...row]) li.appendChild(document.createElement('span')).textContent = text;
       return li;
     }));
-    if (!rows.length) list.appendChild(document.createElement('li')).textContent = 'Todavía no hay nadie. Estrena la tabla';
+    if (!rows.length) list.appendChild(document.createElement('li')).textContent = empty;
   }
 }
