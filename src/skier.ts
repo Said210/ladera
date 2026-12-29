@@ -3,7 +3,7 @@ import {
   type ShaderMaterial,
 } from 'three';
 import { SLOPE, Trick, groundY, lipY } from './sim';
-import { Builder, LOOKS, SCARF_ROWS, STANCE, arm, head, leg, ski, snowboard, torso, type Look } from './models';
+import { Builder, LOOKS, SCARF_ROWS, STANCE, arm, head, leg, ski, snowboard, torso, type Look, shadeOf } from './models';
 
 const PITCH = Math.atan(SLOPE);
 const NODES = SCARF_ROWS;
@@ -123,7 +123,8 @@ export class Skier {
       const mesh = new Mesh(geo, material);
       mesh.frustumCulled = false;
       mesh.renderOrder = 3;
-      const shade = new Mesh(geo, shadow);
+      const shade = new Mesh(shadeOf(geo), shadow);
+      shade.userData.isShade = true;
       shade.frustumCulled = false;
       shade.renderOrder = 2;
       parent.add(mesh, shade);
@@ -226,7 +227,10 @@ export class Skier {
 
   private dress() {
     const set = clothes(this.look);
-    for (const { mesh, part } of this.dressed) mesh.geometry = set[(this.hasBoard && ON_BOARD[part]) || part];
+    for (const { mesh, part } of this.dressed) {
+      const geo = set[(this.hasBoard && ON_BOARD[part]) || part];
+      mesh.geometry = mesh.userData.isShade ? shadeOf(geo) : geo;
+    }
     this.skis[1].visible = !this.hasBoard;
   }
 

@@ -1,7 +1,7 @@
 // Maps made in code when the page opens: they repeat without a seam, and the shaders read
 // them at several sizes. Looking them up costs far less than working out noise per pixel,
 // and their smaller versions keep distant snow from shimmering.
-import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RepeatWrapping, RGBAFormat } from 'three';
+import { DataTexture, LinearFilter, LinearMipmapLinearFilter, RedFormat, RepeatWrapping, RGBAFormat } from 'three';
 import { mulberry } from './sim';
 
 const SIZE = 256;
@@ -64,6 +64,15 @@ function pack(height: Float32Array, lean: number, blue: Float32Array, alpha: Flo
   map.minFilter = LinearMipmapLinearFilter;
   map.generateMipmaps = true;
   map.anisotropy = 4;
+  map.needsUpdate = true;
+  return map;
+}
+
+/** A different grey in every dot, for noise in the shaders. */
+export function dotsMap() {
+  const rand = mulberry(3), map = new DataTexture(Uint8Array.from({ length: SIZE * SIZE }, () => rand() * 256), SIZE, SIZE, RedFormat);
+  map.wrapS = map.wrapT = RepeatWrapping;
+  map.magFilter = map.minFilter = LinearFilter;
   map.needsUpdate = true;
   return map;
 }

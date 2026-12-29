@@ -16,6 +16,7 @@ import { Lobby, showTime } from './lobby';
 import type { Position, Race } from './party';
 import { AGAIN, ENOUGH, FIRST, TOGETHER, TUNE } from './lift';
 import { Guide } from './guide';
+import { Pace } from './pace';
 import { Tv } from './tv';
 import { Pad } from './pad';
 
@@ -109,7 +110,12 @@ function run(view: View) {
   const scoreEl = $('score'), distanceEl = $('distance'), comboEl = $('combo'), comboN = $('combo-n'), comboBar = $('combo-bar'), gemsEl = $('run-gems');
   const toastEl = $('toast'), stageEl = $('stage'), puck = $('puck'), knob = puck.firstElementChild as HTMLElement;
   const themeColor = document.querySelector<HTMLMetaElement>('meta[name=theme-color]')!;
-  let shownScore = -1, shownDistance = -1, shownCombo = -1, shownGems = 0, shownStage = 0, shownInk = '';
+  /** A paused picture is only drawn again when something about it may have changed. */
+  let showUntil = 0;
+  let isBlank = true; // another size leaves the canvas empty until something is drawn
+  const showPicture = () => { showUntil = performance.now() + 900; };
+  document.addEventListener('click', showPicture);
+  let shownScore = -1, shownDistance = -1, shownCombo = -1, shownGems = 0, shownStage = 0, shownInk = '', shownTop = '';
   let toastTimer = 0;
 
   const toast = (text: string, ms = 2600) => {
@@ -152,6 +158,9 @@ function run(view: View) {
       { duration: 950, easing: 'ease-out' },
     );
   };
+
+  // Only an iPhone or iPad has this, and it is true in the installed game.
+  document.body.classList.toggle('under-bar', (navigator as { standalone?: boolean }).standalone === true);
 
   const canTilt = tiltPossible();
   document.body.classList.toggle('no-tilt', !canTilt);
@@ -409,6 +418,7 @@ function run(view: View) {
 
   const shop = new Shop(wardrobe, {
     wear: (look) => view.skier.wear(look),
+    portrait: (kind, look) => view.portrait(kind, look),
     bought() {
       sound.start(); // it may be the first thing that is tapped
       sound.near(6);
@@ -511,6 +521,7 @@ function run(view: View) {
     pausedAt = state;
     input.release();
     setState('paused');
+    showPicture();
     letSleep();
     sound.suspend();
   }
@@ -669,8 +680,8 @@ function run(view: View) {
       if (tv.isOn) {
         tv.close();
         sound.lead(false);
-        view.easeSnow(0);
-        view.setThin(false);
+        view.easeSnow(rhythm.quality.snow);
+        view.setThin(rhythm.quality.isThin);
         resize();
       }
       letSleep();
@@ -983,6 +994,8 @@ function run(view: View) {
   });
 
   document.addEventListener('visibilitychange', () => {
+    showPicture();
+    toHold = 8; // the phone may be saving energy now
     if (document.hidden) {
       wardrobe.save(); // the page may never come back
       pause();
@@ -1010,12 +1023,18 @@ function run(view: View) {
 
   // --- Frame loop ------------------------------------------------------------
 
-  let ratio = Math.min(2, window.devicePixelRatio || 1);
+  const rhythm = new Pace(({ snow, isThin }) => {
+    view.easeSnow(snow);
+    view.setThin(isThin);
+    resize();
+  });
   const resize = () => {
-    const w = window.innerWidth, h = window.innerHeight;
+    isBlank = true;
+    // The page itself, and not the window: installed on an iPhone they have not always been the same height.
+    const { clientWidth: w, clientHeight: h } = document.body;
     // A TV gets about as many pixels as Full HD has, and fewer if it is slow.
     const most = tv.isOn ? Math.sqrt((2.2e6 * [1, 0.62, 0.62, 0.42, 0.42, 0.28][detail]) / (w * h)) : Infinity;
-    view.resize(w, h, Math.min(ratio, most));
+    view.resize(w, h, Math.min(window.devicePixelRatio || 1, rhythm.quality.ratio, most));
     friends.resize();
     tv.resize();
   };
@@ -1024,16 +1043,20 @@ function run(view: View) {
   let last = performance.now();
   let acc = 0;
   let slow = 1; // a touch of slow motion for tricks in big air
-  let slowFrames = 0, countedFrames = 0;
+  let toHold = 0, drawn = 0; // pictures left out to watch the screen go by itself, and those already shown
+  let nextHud = 0;
 
   const tint = new Color(), white = new Color(1, 1, 1);
-  const hud = () => {
-    if (race) {
+  const hud = (now: number) => {
+    // Ten times a second is as fast as a number can be read, and writing on the page is not free.
+    const isDue = now >= nextHud;
+    if (isDue) nextHud = now + 95;
+    if (isDue && race) {
       const place = race.place || friends.placeOf(sim.s);
       if (place !== shownScore) scoreEl.textContent = `${(shownScore = place)}.º`;
-    } else if (state !== 'party' && sim.score !== shownScore) scoreEl.textContent = number.format((shownScore = sim.score));
+    } else if (isDue && state !== 'party' && sim.score !== shownScore) scoreEl.textContent = number.format((shownScore = sim.score));
     const metres = Math.floor(race ? Math.min(sim.s, race.info.length) : sim.s);
-    if (metres !== shownDistance && state !== 'party') distanceEl.textContent = `${(shownDistance = metres)} m`;
+    if (isDue && metres !== shownDistance && state !== 'party') distanceEl.textContent = `${(shownDistance = metres)} m`;
     if (runGems !== shownGems) {
       shownGems = runGems;
       gemsEl.hidden = !runGems;
@@ -1050,7 +1073,7 @@ function run(view: View) {
       stageEl.textContent = PALETTES[view.stage % PALETTES.length].name;
       stageEl.animate([{ opacity: 0 }, { opacity: 1, offset: 0.2 }, { opacity: 1, offset: 0.7 }, { opacity: 0 }], 2600);
     }
-    tintAll();
+    if (isDue) tintAll();
   };
 
   /** The interface takes its colours from the hour of the day. */
@@ -1063,7 +1086,12 @@ function run(view: View) {
       root.setProperty('--halo', `#${view.palette.mist.getHexString()}99`);
       // Panels keep a light background in every palette, tinted by the snow.
       root.setProperty('--snow', `#${tint.copy(view.palette.snowLit).lerp(white, 0.7).getHexString()}f2`);
-      themeColor.content = `#${view.palette.skyTop.getHexString()}`;
+    }
+    const top = `#${view.topColor(tint).getHexString()}`;
+    if (top !== shownTop) {
+      shownTop = top;
+      themeColor.content = top;
+      document.documentElement.style.setProperty('--lid', top);
     }
   };
 
@@ -1098,19 +1126,9 @@ function run(view: View) {
 
   const frame = (now: number) => {
     requestAnimationFrame(frame);
-    const real = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    const passed = now - last, real = rhythm.even(passed);
     last = now;
     stateTime += real;
-
-    // On phones that cannot keep up: first less snow in the air, then less resolution.
-    if (state === 'run' && (ratio > 1 || view.canEaseSnow)) {
-      countedFrames++;
-      if (real > 0.0215) slowFrames++;
-      if (countedFrames === 120) {
-        if (slowFrames > 60 && !view.easeSnow() && ratio > 1) { ratio = Math.max(1, ratio - 0.35); resize(); }
-        countedFrames = slowFrames = 0;
-      }
-    }
 
     if (state === 'pad') {
       pad.tick();
@@ -1122,6 +1140,19 @@ function run(view: View) {
       tintAll();
       return;
     }
+
+    // Nothing moves on a paused picture, so it is not drawn again: that saves battery, and shows
+    // how fast the screen goes. At the start that takes a tenth of a second.
+    if (++drawn === 20) toHold = 8;
+    if (state !== 'home') toHold = 0;
+    if (!isBlank && (toHold > 0 || (state === 'paused' && now > showUntil))) {
+      toHold--;
+      rhythm.rest(passed);
+      if (!isBlank) return;
+    }
+    isBlank = false;
+    if (state === 'run') rhythm.work(passed);
+    else rhythm.forget();
 
     if (state === 'lift') {
       input.update(real); // what is held or tilted now counts from the first moment
@@ -1262,7 +1293,7 @@ function run(view: View) {
     if (pose.grind && dt > 0 && sim.riding && state === 'run') view.scrape(pose, groundY(pose.x, pose.s) + pose.alt, sim.riding.kind === Kind.Rail, dt);
     view.render(dt, real, pose, sim.inPowder, sim.s);
     if (friends.isOn) friends.place(pose);
-    hud();
+    hud(now);
     const riding = state === 'run' || (state === 'done' && sim.speed > 1);
     sound.ride(
       riding ? Math.min(1, sim.speed / 23) : 0.15,
@@ -1285,6 +1316,7 @@ function run(view: View) {
     (window as any).__ladera = { tv, pad, friends, lobby, sim, view, input, sound, cruiseSpeed, centerX, centerSlope, get state() { return state; }, get wanted() { return wanted; } };
   }
   requestAnimationFrame(frame);
+  view.warmUp();
 }
 
 boot();

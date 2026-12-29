@@ -69,7 +69,7 @@ uniform float uRidge;
 float hazeAt(vec3 w) { return uRidge * smoothstep(uBend.x, uBend.x + uBend.z, awayFrom(w)); }`;
 
 const WORLD_GLSL = /* glsl */ `
-#ifdef SWAY
+#ifdef GHOST
   varying float vGhost; // 1: something behind this tree has to be seen
 #endif
 uniform float uTime;
@@ -112,12 +112,11 @@ vec4 toWorld(vec3 p, out vec3 origin) {
   #endif
   vec4 w = vec4(p, 1.0);
   #ifdef USE_INSTANCING
-    #ifdef SWAY
-      vGhost = instanceMatrix[0][3]; // an unused corner of the matrix
-      w = vec4((instanceMatrix * w).xyz, 1.0);
-    #else
-      w = instanceMatrix * w;
+    // An unused corner of the matrix says how much a tree lets through, or the colour of a flag.
+    #ifdef GHOST
+      vGhost = instanceMatrix[0][3];
     #endif
+    w = vec4((instanceMatrix * w).xyz, 1.0);
     origin = (modelMatrix * vec4(instanceMatrix[3].xyz, 1.0)).xyz;
   #else
     origin = modelMatrix[3].xyz;
@@ -125,7 +124,9 @@ vec4 toWorld(vec3 p, out vec3 origin) {
   w = modelMatrix * w;
   #ifdef SWAY
     float h = max(w.y - origin.y, 0.0);
-    vGhost *= smoothstep(0.75, 1.15, h); // the foot stays solid: that is what one runs into
+    #ifdef GHOST
+      vGhost *= smoothstep(0.75, 1.15, h); // the foot stays solid: that is what one runs into
+    #endif
     w.x += 0.012 * h * h * sin(uTime * 1.7 + origin.x + origin.z * 0.6);
     vec2 d = origin.xz - uShake.xy;
     float t = uTime - uShake.z;
@@ -164,7 +165,8 @@ vec3 atmosphere(vec3 c, float haze) {
 const COLOR_GLSL = /* glsl */ `
 vec4 paint(vec4 col, vec3 origin) {
   #ifdef FLAG
-    vec3 c = aTint > 1.5 ? vec3(1.0, 0.45, 0.06) : aTint < 0.5 ? vec3(0.93, 0.17, 0.16) : vec3(0.09, 0.33, 0.86);
+    float tint = instanceMatrix[0][3]; // an unused corner of the matrix
+    vec3 c = tint > 1.5 ? vec3(1.0, 0.45, 0.06) : tint < 0.5 ? vec3(0.93, 0.17, 0.16) : vec3(0.09, 0.33, 0.86);
     return vec4(c * (0.82 + 0.18 * col.g), 0.45);
   #endif
   #ifdef CROWD
@@ -181,9 +183,6 @@ vec4 paint(vec4 col, vec3 origin) {
 
 export const objectVertex = /* glsl */ `
 attribute vec4 aCol; // rgb + glow
-#ifdef FLAG
-  attribute float aTint;
-#endif
 #ifdef MAP
   varying vec2 vMap;
 #endif
@@ -264,7 +263,7 @@ varying float vGlow;
 varying float vHaze;
 varying vec2 vGlowPos;
 ${TINT_GLSL}
-#ifdef SWAY
+#ifdef GHOST
   varying float vGhost;
 #endif
 #ifdef FADE
@@ -318,7 +317,7 @@ void main() {
       if ((turn + 0.5) / 16.0 < uFade) discard;
     }
   #endif
-  #ifdef SWAY
+  #ifdef GHOST
     // A fine mesh instead of transparency: no sorting, and the shape stays readable.
     if (vGhost > 0.02) {
       vec2 cell = mod(floor(gl_FragCoord.xy / uDot), 4.0);
@@ -432,10 +431,11 @@ float hash2(vec2 p) {
   q += dot(q, q.yzx + 33.33);
   return fract((q.x + q.y) * q.z);
 }
+uniform sampler2D uDots;
+/** Soft noise. The chip blends the four dots around by itself, so it takes one look at the map and no sums. */
 float noise(vec2 p) {
-  vec2 i = floor(p), u = fract(p);
-  u = u * u * (3.0 - 2.0 * u);
-  return mix(mix(hash2(i), hash2(i + vec2(1, 0)), u.x), mix(hash2(i + vec2(0, 1)), hash2(i + 1.0), u.x), u.y);
+  vec2 u = fract(p);
+  return texture2D(uDots, (floor(p) + u * u * (3.0 - 2.0 * u) + 0.5) / 256.0).r;
 }
 void main() {
   vec3 n = normalize(cross(dFdx(vRel), dFdy(vRel)));

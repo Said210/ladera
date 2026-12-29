@@ -1,38 +1,25 @@
-import { CLOTHES, type Coat, type Kind, type Outfit, type Wardrobe } from './clothes';
-import type { Hat, Look } from './models';
+import { CLOTHES, type Kind, type Outfit, type Wardrobe } from './clothes';
+import type { Look } from './models';
 
 const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const svgNS = 'http://www.w3.org/2000/svg';
 const number = new Intl.NumberFormat('es-MX');
 const NAMES: Record<Kind, string> = { coat: 'Abrigo', hat: 'Gorro', scarf: 'Bufanda' };
 
-/** A drawing from the page, in the colours of the element it goes in. */
-const drawing = (name: string) => {
+const gem = () => {
   const svg = document.createElementNS(svgNS, 'svg');
   svg.setAttribute('aria-hidden', 'true');
-  svg.appendChild(document.createElementNS(svgNS, 'use')).setAttribute('href', `#${name}`);
+  svg.appendChild(document.createElementNS(svgNS, 'use')).setAttribute('href', '#gem');
   return svg;
 };
-/** Which drawing, and its colours: the main one, the second one and the details. */
-const paint = (kind: Kind, i: number): [name: string, a: string, b: string, c: string] => {
-  if (kind === 'coat') {
-    const { coat, dark, fur }: Coat = CLOTHES.coat[i];
-    return fur ? ['wear-fur', coat, fur.belly, fur.ends] : ['wear-coat', coat, '#fff4e2', dark];
-  }
-  if (kind === 'hat') {
-    const { color, band, top, ears }: Hat = CLOTHES.hat[i];
-    return [`wear-${ears ?? 'hat'}`, color, band, top];
-  }
-  const { rows, isFurry } = CLOTHES.scarf[i];
-  return [isFurry ? 'wear-tail' : 'wear-scarf', rows[0], rows[rows.length - 2], rows[5]];
-};
-
 /** Where gems turn into clothes. Whatever is tapped is tried on, and what is already owned stays on. */
 export class Shop {
   private kind: Kind = 'coat';
   private chosen: Outfit;
+  /** Taken the first time each one is shown. */
+  private pictures = new Map<string, HTMLCanvasElement>();
 
-  constructor(private wardrobe: Wardrobe, private on: { wear(look: Look): void; bought(): void }) {
+  constructor(private wardrobe: Wardrobe, private on: { wear(look: Look): void; bought(): void; portrait(kind: Kind, look: Look): HTMLCanvasElement }) {
     this.chosen = { ...wardrobe.worn };
     for (const b of document.querySelectorAll<HTMLButtonElement>('[data-kind]')) {
       b.addEventListener('click', () => {
@@ -68,16 +55,16 @@ export class Shop {
   }
 
   private fill() {
-    const { kind } = this;
-    $('shop-items').replaceChildren(...CLOTHES[kind].map(({ id, name, price }, i) => {
+    const { kind } = this, missing: { key: string; button: HTMLElement; look: Look }[] = [];
+    $('shop-items').replaceChildren(...CLOTHES[kind].map(({ id, name, price }) => {
       const button = document.createElement('button'), label = document.createElement('small');
-      const [icon, ...colors] = paint(kind, i);
       button.type = 'button';
       button.dataset.item = id;
       button.title = name;
-      colors.forEach((color, k) => button.style.setProperty(`--${'abc'[k]}`, color));
       label.textContent = String(price);
-      button.append(drawing(icon), label);
+      const key = `${kind}.${id}`, picture = this.pictures.get(key);
+      if (!picture) missing.push({ key, button, look: this.wardrobe.look({ [kind]: id }) });
+      button.append(picture ?? document.createElement('canvas'), label);
       button.addEventListener('click', () => {
         this.chosen[kind] = id;
         this.wardrobe.wear(kind, id); // only if it is theirs
@@ -87,6 +74,16 @@ export class Shop {
       return button;
     }));
     this.draw();
+    // One picture at a time, or a phone would stop for a moment.
+    const takeNext = () => {
+      const next = missing.shift();
+      if (!next || !next.button.isConnected) return;
+      const picture = this.on.portrait(kind, next.look);
+      this.pictures.set(next.key, picture);
+      next.button.firstElementChild!.replaceWith(picture);
+      requestAnimationFrame(takeNext);
+    };
+    takeNext();
   }
 
   private draw() {
@@ -104,7 +101,7 @@ export class Shop {
     if (isTheirs) buy.textContent = 'Puesto';
     else if (short > 0) buy.textContent = `Te ${short === 1 ? 'falta' : 'faltan'} ${number.format(short)}`;
     else buy.textContent = `Comprar ${number.format(item.price)}`;
-    if (!isTheirs) buy.append(drawing('gem'));
+    if (!isTheirs) buy.append(gem());
     this.drawPurse();
   }
 }

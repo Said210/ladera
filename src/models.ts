@@ -31,6 +31,15 @@ export class Builder {
     return this;
   }
 
+  /** Something already built, with its colours. */
+  join(geo: BufferGeometry, at: V3, rot: V3) {
+    const g = geo.clone().applyMatrix4(new Matrix4().compose(new Vector3(...at), new Quaternion().setFromEuler(new Euler(...rot)), new Vector3(1, 1, 1)));
+    this.pos.push(...g.getAttribute('position').array);
+    this.nor.push(...g.getAttribute('normal').array);
+    this.col.push(...g.getAttribute('aCol').array);
+    return this;
+  }
+
   /** Free-form triangles, for shapes no primitive covers. */
   tri(color: string, ...pts: V3[]) {
     const g = new BufferGeometry();
@@ -45,6 +54,37 @@ export class Builder {
     g.setAttribute('aCol', new Float32BufferAttribute(this.col, 4));
     return g;
   }
+}
+
+const shades = new WeakMap<BufferGeometry, BufferGeometry>();
+/**
+ * The same shape for its shadow. That needs no facets, so the corners that several triangles
+ * share are worked out once: a third of the work or less.
+ */
+export function shadeOf(geo: BufferGeometry) {
+  let shade = shades.get(geo);
+  if (shade) return shade;
+  const p = geo.getAttribute('position').array, c = geo.getAttribute('aCol').array;
+  const pos: number[] = [], col: number[] = [], idx: number[] = [], seen = new Map<string, number>();
+  for (let i = 0; i * 3 < p.length; i++) {
+    const at = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]], code = Array.from(c.slice(i * 4, i * 4 + 4));
+    // The colour goes along because some of them are codes that move that part.
+    const key = [...at, ...code].map((v) => Math.round(v * 1e3)).join();
+    let k = seen.get(key);
+    if (k === undefined) {
+      seen.set(key, (k = pos.length / 3));
+      pos.push(...at);
+      col.push(...code);
+    }
+    idx.push(k);
+  }
+  shade = new BufferGeometry();
+  shade.setAttribute('position', new Float32BufferAttribute(pos, 3));
+  shade.setAttribute('aCol', new Float32BufferAttribute(col, 4));
+  shade.setIndex(idx);
+  shades.set(geo, shade);
+  geo.addEventListener('dispose', () => shade.dispose());
+  return shade;
 }
 
 const box = (w: number, h: number, d: number) => new BoxGeometry(w, h, d);
@@ -524,9 +564,20 @@ function shag(b: Builder, rings: Ring[], tint: (angle: number, ring: number) => 
   });
 }
 
-export function torso({ coat, dark, trim, fur, scarf }: Look) {
-  const b = new Builder();
+export function torso(look: Look) {
+  const { trim, scarf } = look, b = new Builder();
   b.add(tube(0.26, 0.3, 0.3, 8), PANTS, [0, 0.06, 0], { scale: [1, 1, 0.8] });
+  jacket(b, look);
+  // Backpack
+  b.add(box(0.4, 0.46, 0.2), '#2f7f86', [0, 0.45, -0.3]);
+  b.add(box(0.44, 0.13, 0.17), CREAM, [0, 0.74, -0.3]);
+  // Scarf knot
+  b.add(tube(0.2, 0.23, 0.15, 8), scarf?.color ?? trim, [0, 0.77, 0]);
+  if (scarf?.isFurry) shag(b, [{ y: 0.79, r: 0.21, n: 11, long: 0.2, wide: 0.085, out: 0.75 }, { y: 0.85, r: 0.18, n: 10, long: 0.17, wide: 0.08, out: 1.05 }], () => scarf.color);
+  return b.build();
+}
+
+function jacket(b: Builder, { coat, dark, fur }: Look) {
   if (fur) {
     const scale: V3 = [1.05, 1, 0.85];
     b.add(tube(0.23, 0.34, 0.66, 10), dark, [0, 0.42, 0], { scale });
@@ -541,13 +592,6 @@ export function torso({ coat, dark, trim, fur, scarf }: Look) {
     b.add(tube(0.335, 0.34, 0.09, 8), dark, [0, 0.14, 0], { scale: [1.05, 1, 0.82] });
     b.add(box(0.06, 0.5, 0.04), CREAM, [0, 0.4, 0.24], { rot: [-0.13, 0, 0] });
   }
-  // Backpack
-  b.add(box(0.4, 0.46, 0.2), '#2f7f86', [0, 0.45, -0.3]);
-  b.add(box(0.44, 0.13, 0.17), CREAM, [0, 0.74, -0.3]);
-  // Scarf knot
-  b.add(tube(0.2, 0.23, 0.15, 8), scarf?.color ?? trim, [0, 0.77, 0]);
-  if (scarf?.isFurry) shag(b, [{ y: 0.79, r: 0.21, n: 11, long: 0.2, wide: 0.085, out: 0.75 }, { y: 0.85, r: 0.18, n: 10, long: 0.17, wide: 0.08, out: 1.05 }], () => scarf.color);
-  return b.build();
 }
 
 export function head({ trim, hat }: Look) {
@@ -555,13 +599,16 @@ export function head({ trim, hat }: Look) {
   b.add(ball(0.25, 1), SKIN, [0, 0.24, 0]);
   b.add(box(0.44, 0.15, 0.14), '#1b2f42', [0, 0.27, 0.19]);
   b.add(box(0.36, 0.1, 0.05), '#59d3df', [0, 0.275, 0.265], { glow: 0.35 });
-  if (hat?.ears) return furHat(b, hat, hat.ears).build();
-  const { color, band, top } = hat ?? { color: trim, band: CREAM, top: CREAM };
+  return headwear(b, hat ?? { color: trim, band: CREAM, top: CREAM }).build();
+}
+
+function headwear(b: Builder, hat: Hat) {
+  if (hat.ears) return furHat(b, hat, hat.ears);
+  const { color, band, top } = hat;
   b.add(tube(0.265, 0.285, 0.13, 9), band, [0, 0.39, -0.01]);
   b.add(tube(0.13, 0.26, 0.2, 9), color, [0, 0.54, -0.02]);
   b.add(tube(0.02, 0.13, 0.09, 9), color, [0, 0.67, -0.03]);
-  b.add(ball(0.11, 0), top, [0, 0.77, -0.04]);
-  return b.build();
+  return b.add(ball(0.11, 0), top, [0, 0.77, -0.04]);
 }
 
 /** A furry one, warm down to the cheeks, with the ears of some animal. */
@@ -612,3 +659,37 @@ export function arm(side: number, { coat, dark, trim, fur }: Look, hasPole = tru
   b.add(tube(0.06, 0.06, 0.02, 6), '#22374a', [side * 0.13, -0.98, -0.38], { rot: [0.95, 0, 0] });
   return b.build();
 }
+
+/** One piece of clothing by itself, for its picture in the shop. */
+export const WARES = {
+  coat(look: Look) {
+    const b = new Builder();
+    jacket(b, look);
+    b.add(tube(0.19, 0.24, 0.14, 8), look.fur ? look.coat : look.dark, [0, 0.76, 0], { scale: [1.05, 1, 0.9] });
+    // Sleeves held out, or they would be lost against the body.
+    for (const side of [-1, 1]) b.join(arm(side, look, false), [side * 0.25, 0.68, 0], [0.45, 0, side * 0.55]);
+    return b.build();
+  },
+  hat: ({ hat }: Look) => headwear(new Builder(), hat!).build(),
+  scarf({ scarf }: Look) {
+    const b = new Builder(), { rows, color, isFurry } = scarf!, last = rows.length - 1;
+    b.add(new TorusGeometry(0.27, 0.15, 7, 12), color, [0, 0, 0], { rot: [Math.PI / 2 + 0.25, 0, 0], scale: [1.12, 0.85, 1.1] });
+    if (isFurry) shag(b, [
+      { y: -0.02, r: 0.38, n: 14, long: 0.24, wide: 0.11, out: 0.5 }, { y: 0.1, r: 0.33, n: 13, long: 0.22, wide: 0.11, out: 1 },
+    ], () => color, [0, 0, 0], { rot: [0.25, 0, 0] });
+    // Both ends hang in front, one longer than the other. A tail gets wider and then closes in.
+    for (const [side, long, z] of [[-1, 0.62, 0.3], [1, 0.86, 0.38]]) {
+      const turn = side * 0.2, step = long / rows.length;
+      rows.forEach((row, i) => {
+        const down = 0.06 + (i + 0.5) * step, at: V3 = [side * 0.1 + Math.sin(turn) * down, -Math.cos(turn) * down, z], share = i / last;
+        if (!isFurry) b.add(box(0.29, step * 1.02, 0.08), row, at, { rot: [0, 0, turn] });
+        else shag(b, [{ y: 0, r: 0.06 + 0.08 * Math.sin(Math.PI * Math.min(1, 0.25 + share * 0.75)), n: 8, long: 0.2, wide: 0.09, out: 0.4 }], () => row, at, { rot: [0, 0, turn] });
+      });
+      if (!isFurry) for (let k = -1.5; k < 2; k++) {
+        const down = 0.1 + long;
+        b.add(box(0.045, 0.1, 0.05), rows[last], [side * 0.1 + Math.sin(turn) * down + k * 0.075, -Math.cos(turn) * down + side * k * 0.015, z], { rot: [0, 0, turn] });
+      }
+    }
+    return b.build();
+  },
+};

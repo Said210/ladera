@@ -10,6 +10,7 @@
   --paper: #fff8ef;
   --halo: #ffffff66;
   --snow: #ffffff;
+  --lid: #6fa9c9;
   --top: max(16px, env(safe-area-inset-top));
   --right: max(16px, env(safe-area-inset-right));
   --bottom: max(20px, env(safe-area-inset-bottom));
@@ -34,6 +35,18 @@ html, body {
 }
 
 canvas, #surface { position: absolute; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+/* On an iPhone the installed game begins under the status bar: when it was drawn behind it, iOS blurred
+   the buttons at the top and left a gap of the same height at the bottom. The bar takes its colour from
+   whatever is fixed to the top edge, full width and over 10px tall, and this gives it the picture's. */
+#lid { display: none; position: fixed; top: 0; left: 0; right: 0; height: 12px; background: var(--lid); pointer-events: none; z-index: 9; }
+.under-bar #lid { display: block; }
+.under-bar #surface::before { content: ''; position: absolute; top: 12px; left: 0; right: 0; height: 36px; background: linear-gradient(var(--lid), transparent); }
+/* These cover the picture with their own background. */
+body.shop { --lid: var(--snow); }
+body.board { --lid: #f4f8fa; }
+[data-state='pad'] { --lid: var(--coat); }
+/* Lying down, a phone has no status bar. */
+@media (orientation: landscape) and (max-height: 500px) { .under-bar #lid, .under-bar #surface::before { display: none; } }
 button { font: inherit; color: inherit; border: 0; background: none; cursor: pointer; touch-action: manipulation; }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 3px; }
 
@@ -279,7 +292,8 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
 #shop-items { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; width: min(100%, 354px); }
 #shop-items button { display: flex; flex-direction: column; align-items: center; padding: 5px 2px 3px; border-radius: 15px; background: #ffffffc4; box-shadow: 0 1px 3px #16324a2e; color: #16324a; }
 #shop-items button[aria-pressed='true'] { background: #fff; box-shadow: 0 0 0 3px #16324a; }
-#shop-items svg { width: 44px; height: 44px; filter: drop-shadow(0 0 1px #16324a66); }
+/* White ones would be lost on a white button. */
+#shop-items canvas { position: static; width: 54px; height: 54px; border-radius: 12px; background: radial-gradient(#d5ebf8, #b4d6ec); }
 #shop-items small { font-size: 15px; line-height: 19px; font-weight: 600; font-variant-numeric: tabular-nums; }
 #shop-items .mine small { font-size: 0; }
 #shop-items .mine small::after { content: 'Tuyo'; font-size: 14px; font-weight: 500; }
@@ -291,7 +305,7 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
 @media (max-height: 620px) and (orientation: portrait) {
   .extras:has(+ #install-how:not([hidden])) { display: none; }
   #shop .actions { gap: 7px; padding-bottom: var(--bottom); }
-  #shop-items svg { width: 34px; height: 34px; }
+  #shop-items canvas { width: 40px; height: 40px; }
   #shop .go { min-height: 48px; }
 }
 @media (max-width: 350px) {
@@ -310,7 +324,7 @@ dd { margin: 0; font-size: 21px; font-variant-numeric: tabular-nums; }
 @media (max-height: 520px) and (orientation: landscape) {
   #shop { justify-content: flex-end; }
   #shop .actions { gap: 7px; padding-bottom: calc(var(--bottom) - 6px); }
-  #shop-items svg { width: 38px; height: 38px; }
+  #shop-items canvas { width: 40px; height: 40px; }
   #shop .go { min-height: 46px; }
 }
 

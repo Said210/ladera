@@ -88,6 +88,7 @@ export class Pad {
     this.lostAt = 0;
     const pad = $('pad'), { you } = this.party;
     pad.style.setProperty('--c', LOOKS[you].coat);
+    document.body.style.setProperty('--coat', LOOKS[you].coat); // for the status bar of an iPhone
     pad.style.setProperty('--d', LOOKS[you].dark);
     pad.style.setProperty('--t', LOOKS[you].trim);
     pad.classList.toggle('dark', isDark(you));

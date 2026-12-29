@@ -1,5 +1,5 @@
 import {
-  BufferAttribute, BufferGeometry, CanvasTexture, CustomBlending, DoubleSide, DynamicDrawUsage, Group, HalfFloatType, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh,
+  BufferAttribute, BufferGeometry, CanvasTexture, Color, CustomBlending, DoubleSide, DynamicDrawUsage, Group, HalfFloatType, IcosahedronGeometry, InstancedBufferAttribute, InstancedMesh,
   Matrix4, Mesh, NotEqualStencilFunc, Object3D, LinearFilter, OneFactor, OneMinusSrcAlphaFactor, OrthographicCamera, PlaneGeometry, Points,
   Quaternion, ReplaceStencilOp, Scene, ShaderMaterial, SrcAlphaFactor, Vector2, Vector3, Vector4, WebGLRenderer, WebGLRenderTarget, ZeroFactor,
   type ShaderMaterialParameters,
@@ -8,11 +8,12 @@ import {
   ARCH_EVERY, BEND, FLAG_OFF, FLAG_ROW, HALF_WIDTH, KIND_COUNT, Kind, POOL, SIGN_EVERY, SLOPE,
   centerSlope, centerX, groundY, hasFlag, isLine, knot, lineAt, lipY, moverAt, mulberry, nextCliff, type Cliff, type Ent,
 } from './sim';
-import { Builder, LOOKS, OBSTACLES, PIECES, archPost, arrow, cabin, fence, flag, person, pine, signPost, stand } from './models';
+import { Builder, LOOKS, OBSTACLES, PIECES, archPost, arrow, cabin, fence, flag, person, pine, shadeOf, signPost, stand } from './models';
 import { blankPalette, samplePalette } from './palette';
 import { Lift } from './lift';
+import { portrait } from './portrait';
 import { Skier, type Pose } from './skier';
-import { iceMap, snowMap } from './textures';
+import { dotsMap, iceMap, snowMap } from './textures';
 import * as glsl from './shaders';
 
 const CELL = 1.5;
@@ -83,18 +84,34 @@ export type Shot = 'home' | 'lift' | 'run' | 'crash' | 'over' | 'dress';
 /** Metres from the top to the bottom of the picture in a close-up, on a tall screen and on a wide one. */
 const DRESS_TALL = 6.4, DRESS_WIDE = 4.2;
 
-/** Instances packed at the front of the buffer so only live ones are drawn. */
-class Pack {
+/** Hands the graphics chip the first ones only, not the whole buffer. */
+const send = (matrices: InstancedBufferAttribute, count: number) => {
+  matrices.clearUpdateRanges();
+  matrices.addUpdateRange(0, count * 16);
+  matrices.needsUpdate = true;
+};
+
+/** The edges of the picture, to tell what falls inside. */
+interface Sight { sees(x: number, y: number, z: number, reach: number, height: number): boolean }
+
+/** Many of the same thing. Only those in the picture are sent to be drawn. */
+class Herd {
   readonly mesh: InstancedMesh;
-  private shadow: InstancedMesh | null = null;
-  private owner: Int16Array;
-  private index = new Int16Array(POOL).fill(-1);
+  readonly shadow: InstancedMesh | null = null;
+  /** Where all of them are, seen or not. */
+  readonly all: Float32Array;
+  total = 0;
+  isChanged = true;
+  private shown = -1;
+  private reach = 0;
+  private height = 0;
   constructor(scene: Scene, geo: BufferGeometry, mat: ShaderMaterial, shadowMat: ShaderMaterial | null, cap: number) {
+    this.all = new Float32Array(cap * 16);
     this.mesh = new InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
     this.mesh.renderOrder = 3;
     if (shadowMat) {
-      this.shadow = new InstancedMesh(geo, shadowMat, cap);
+      this.shadow = new InstancedMesh(shadeOf(geo), shadowMat, cap);
       this.shadow.instanceMatrix = this.mesh.instanceMatrix;
       this.shadow.renderOrder = 2;
     }
@@ -104,45 +121,73 @@ class Pack {
       m.count = 0;
       scene.add(m);
     }
+    const p = geo.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      this.reach = Math.max(this.reach, Math.hypot(p.getX(i), p.getY(i), p.getZ(i)));
+      this.height = Math.max(this.height, p.getY(i));
+    }
+  }
+  show(sight: Sight) {
+    const { all, mesh } = this, out = mesh.instanceMatrix.array as Float32Array;
+    let n = 0, mark = 0;
+    for (let i = 0; i < this.total; i++) {
+      const o = i * 16, wide = Math.hypot(all[o], all[o + 1], all[o + 2]);
+      if (wide < 0.01) continue; // a gap in the forest
+      const size = Math.max(wide, all[o + 5]);
+      if (!sight.sees(all[o + 12], all[o + 13], all[o + 14], this.reach * size, this.height * size)) continue;
+      for (let k = 0, to = n * 16; k < 16; k++) out[to + k] = all[o + k];
+      mark = (mark * 31 + i + 1) | 0;
+      n++;
+    }
+    mark = (mark * 31 + n) | 0;
+    if (n && (this.isChanged || mark !== this.shown)) send(mesh.instanceMatrix, n);
+    this.isChanged = false;
+    this.shown = mark;
+    mesh.count = n;
+    if (this.shadow) this.shadow.count = n;
+  }
+}
+
+/** Obstacles: they come and go, so the live ones are kept together at the front. */
+class Pack extends Herd {
+  private owner: Int16Array;
+  private index = new Int16Array(POOL).fill(-1);
+  constructor(scene: Scene, geo: BufferGeometry, mat: ShaderMaterial, shadowMat: ShaderMaterial | null, cap: number) {
+    super(scene, geo, mat, shadowMat, cap);
     this.owner = new Int16Array(cap);
   }
   add(slot: number, m: Matrix4) {
-    const i = this.mesh.count;
+    const i = this.total;
     if (i >= this.owner.length) return;
     this.owner[i] = slot;
     this.index[slot] = i;
-    m.toArray(this.mesh.instanceMatrix.array, i * 16);
-    this.commit(i + 1);
+    this.total++;
+    this.move(slot, m);
   }
   move(slot: number, m: Matrix4) {
     const i = this.index[slot];
     if (i < 0) return;
-    m.toArray(this.mesh.instanceMatrix.array, i * 16);
-    this.mesh.instanceMatrix.needsUpdate = true;
+    m.toArray(this.all, i * 16);
+    this.isChanged = true;
   }
   /** 0..1: how much this one lets through of what is behind it. */
   ghost(slot: number, amount: number) {
     const i = this.index[slot];
     if (i < 0) return;
-    this.mesh.instanceMatrix.array[i * 16 + 3] = amount;
-    this.mesh.instanceMatrix.needsUpdate = true;
+    this.all[i * 16 + 3] = amount;
+    this.isChanged = true;
   }
   remove(slot: number) {
     const i = this.index[slot];
     if (i < 0) return;
-    const last = this.mesh.count - 1;
+    const last = --this.total;
     if (i !== last) {
-      this.mesh.instanceMatrix.array.copyWithin(i * 16, last * 16, last * 16 + 16);
+      this.all.copyWithin(i * 16, last * 16, last * 16 + 16);
       this.owner[i] = this.owner[last];
       this.index[this.owner[i]] = i;
     }
     this.index[slot] = -1;
-    this.commit(last);
-  }
-  private commit(count: number) {
-    this.mesh.count = count;
-    if (this.shadow) this.shadow.count = count;
-    this.mesh.instanceMatrix.needsUpdate = true;
+    this.isChanged = true;
   }
 }
 
@@ -203,7 +248,6 @@ class Particles {
   private mesh: InstancedMesh;
   private data: Float32Array; // x y z vx vy vz size life maxLife
   private next = 0;
-  private busy = 0;
   constructor(scene: Scene, geo: BufferGeometry, mat: ShaderMaterial, private cap: number, private gravity: number) {
     this.mesh = new InstancedMesh(geo, mat, cap);
     this.mesh.instanceMatrix.setUsage(DynamicDrawUsage);
@@ -240,8 +284,8 @@ class Particles {
       m[k + 12] = d[o]; m[k + 13] = d[o + 1]; m[k + 14] = d[o + 2];
       n++;
     }
-    if (n || this.busy) this.mesh.instanceMatrix.needsUpdate = true;
-    this.mesh.count = this.busy = n;
+    if (n) send(this.mesh.instanceMatrix, n);
+    this.mesh.count = n;
   }
 }
 
@@ -256,7 +300,7 @@ class Wrecks {
   constructor(scene: Scene, mat: ShaderMaterial, shadow: ShaderMaterial) {
     this.meshes = PIECES.map((make, i) => {
       const cap = WRECKS * (i === 3 ? 2 : 1), geo = make();
-      const mesh = new InstancedMesh(geo, mat, cap), shade = new InstancedMesh(geo, shadow, cap);
+      const mesh = new InstancedMesh(geo, mat, cap), shade = new InstancedMesh(shadeOf(geo), shadow, cap);
       shade.instanceMatrix = mesh.instanceMatrix;
       mesh.renderOrder = 3;
       shade.renderOrder = 2;
@@ -434,7 +478,6 @@ export class View {
   private spot = { x: 0, s: 0 };
   private lastFlag = 0;
   private flagCount: number[] = [];
-  private flagTint = new InstancedBufferAttribute(new Float32Array(DECOR_ROWS * 2), 1);
   private laneYaw = 0;
   private lean = 0;
   private hug = 1;
@@ -494,6 +537,7 @@ export class View {
     uSnowLit: { value: this.palette.snowLit },
     uSnowMap: { value: snowMap() },
     uIceMap: { value: iceMap() },
+    uDots: { value: dotsMap() },
     uEye: { value: this.viewDir },
     uShafts: { value: 0 },
     uPane: { value: new Vector4() },
@@ -525,22 +569,25 @@ export class View {
 
   private self!: Group;
   private flakes: Points;
-  private decorTrees: InstancedMesh;
-  private decorFlags: InstancedMesh;
-  private zoneFlags: InstancedMesh;
-  private cabins: InstancedMesh[];
-  private yards: InstancedMesh;
+  private trees: Herd;
+  /** Trees that hide nobody are cheaper to draw. The others are only needed on a shared screen. */
+  private sway: ShaderMaterial;
+  private ghostly: ShaderMaterial;
+  private decorFlags: Herd;
+  private zoneFlags: Herd;
+  private cabins: Herd[];
+  private yards: Herd;
   /** Where smoke comes out of the houses in view. */
   private chimneys = HOUSES.map(() => new Vector3(0, 0, -1e4));
   /** And their lit windows, the lanterns of the arch, and the lights of the stand. */
   private windows = HOUSES.map(() => new Vector3(0, 0, -1e4));
   private lanterns = [0, 1, 2].map(() => new Vector3(0, 0, -1e4));
-  private crowd: InstancedMesh;
+  private crowd: Herd;
   /** Where everybody stands, in the order they were met. */
   private people: number[][] = [];
-  private posts: InstancedMesh;
-  private archPosts: InstancedMesh;
-  private stands: InstancedMesh;
+  private posts: Herd;
+  private archPosts: Herd;
+  private stands: Herd;
   private signs: Panel[] = [];
   private banner: Panel;
   private decorNext = 0;
@@ -585,7 +632,8 @@ export class View {
     };
     const solid = mat(glsl.objectVertex, glsl.objectFragment);
     const long = mat(glsl.objectVertex, glsl.objectFragment, { defines: { LONG: 1 } });
-    const sway = mat(glsl.objectVertex, glsl.objectFragment, { defines: { SWAY: 1 } });
+    const sway = this.sway = mat(glsl.objectVertex, glsl.objectFragment, { defines: { SWAY: 1 } });
+    this.ghostly = mat(glsl.objectVertex, glsl.objectFragment, { defines: { SWAY: 1, GHOST: 1 } });
     const spin = mat(glsl.objectVertex, glsl.objectFragment, { defines: { SPIN: 1 } });
     const shadow = mat(glsl.shadowVertex, glsl.shadowFragment, once);
     const variant = (name: string) => [
@@ -617,21 +665,13 @@ export class View {
 
     // Forest, race flags and everything else beside the course
     const decor = (geo: BufferGeometry, m: ShaderMaterial, s: ShaderMaterial, cap: number) => {
-      const mesh = new InstancedMesh(geo, m, cap);
-      mesh.instanceMatrix.setUsage(DynamicDrawUsage);
-      const shade = new InstancedMesh(geo, s, cap);
-      shade.instanceMatrix = mesh.instanceMatrix;
-      mesh.renderOrder = 3;
-      shade.renderOrder = 2;
-      mesh.frustumCulled = shade.frustumCulled = false;
-      this.scene.add(mesh, shade);
-      mesh.userData.shade = shade;
-      return mesh;
+      const herd = new Herd(this.scene, geo, m, s, cap);
+      herd.total = cap;
+      return herd;
     };
-    this.decorTrees = decor(pine(), sway, shadowSway, DECOR_ROWS * LANDSCAPE.slots * 2);
-    this.decorFlags = decor(flag().setAttribute('aTint', this.flagTint), ...variant('FLAG'), DECOR_ROWS * 2);
-    const orange = new InstancedBufferAttribute(new Float32Array(ZONE_FLAGS * 2).fill(2), 1);
-    this.zoneFlags = decor(flag().setAttribute('aTint', orange), ...variant('FLAG'), ZONE_FLAGS * 2);
+    this.trees = decor(pine(), sway, shadowSway, DECOR_ROWS * LANDSCAPE.slots * 2);
+    this.decorFlags = decor(flag(), ...variant('FLAG'), DECOR_ROWS * 2);
+    this.zoneFlags = decor(flag(), ...variant('FLAG'), ZONE_FLAGS * 2);
     this.cabins = [['#a3603f', '#7d452e'], ['#b5493c', '#7f2f29']].map(([wall, beam]) => decor(cabin(wall, beam), solid, shadow, HOUSES.length));
     this.yards = decor(fence(), long, shadow, YARDS);
     this.crowd = decor(person(), ...variant('CROWD'), CROWD);
@@ -744,6 +784,11 @@ export class View {
     };
   }
 
+  /** Roughly the colour along the top edge of the picture: sky over the ridge, mist while riding. */
+  topColor(out: Color) {
+    return out.copy(this.palette.skyTop).lerp(this.palette.mist, Math.max(1 - this.ridge, this.u.uCloud.value.z));
+  }
+
   get frameInfo() {
     return this.renderer.info;
   }
@@ -751,8 +796,7 @@ export class View {
   resize(width: number, height: number, ratio: number) {
     this.width = width;
     this.height = height;
-    this.renderer.setPixelRatio(ratio);
-    this.renderer.setSize(width, height, false);
+    this.renderer.setDrawingBufferSize(width, height, ratio);
     this.u.uScreenH.value = Math.round(height * ratio);
     this.u.uDot.value = Math.max(1, Math.round(ratio));
     this.air.setSize(Math.max(1, Math.round(width * ratio * AIR_SCALE)), Math.max(1, Math.round(height * ratio * AIR_SCALE)));
@@ -785,6 +829,7 @@ export class View {
     if ((frame !== null) === wasOn) return;
     this.self.visible = frame === null;
     this.tracks.mesh.visible = frame === null;
+    this.packs[Kind.Pine].mesh.material = frame ? this.ghostly : this.sway;
     this.frameH = 0;
     this.resize(this.width, this.height, this.renderer.getPixelRatio());
     this.fade.value = 0;
@@ -796,15 +841,19 @@ export class View {
     this.showSnow();
   }
 
-  /** The first thing to go on a device that cannot keep up. Tells if there was any left to take away. */
-  easeSnow(steps = this.isSnowing ? this.snowCut + 1 : 2) {
-    const had = this.canEaseSnow;
+  /** The first thing to go on a device that cannot keep up. 0: all of it, 1: half, 2: none, nor light in the air. */
+  easeSnow(steps: number) {
     this.snowCut = Math.min(2, steps);
     this.showSnow();
-    return had;
   }
 
-  get canEaseSnow() { return this.snowCut < 2; }
+  /** A picture of one piece of clothing. */
+  portrait(kind: Parameters<typeof portrait>[1], look: Parameters<typeof portrait>[2]) { return portrait(this.renderer, kind, look); }
+
+  /** Gets ready what has not been seen yet, or the first sign down the slope would make the game stumble. */
+  warmUp() {
+    void this.renderer.compileAsync(this.scene, this.camera);
+  }
 
   private showSnow() {
     this.flakes.visible = this.isSnowing && this.snowCut < 2;
@@ -816,8 +865,8 @@ export class View {
   setThin(isThin: boolean) {
     if (isThin === this.isThin) return;
     this.isThin = isThin;
-    this.crowd.visible = (this.crowd.userData.shade as Mesh).visible = !isThin;
-    for (const m of [this.decorTrees, this.stands, this.posts]) (m.userData.shade as Mesh).visible = !isThin;
+    this.crowd.mesh.visible = !isThin;
+    for (const { shadow } of [this.crowd, this.trees, this.stands, this.posts]) shadow!.visible = !isThin;
     this.rebuildDecor();
   }
 
@@ -934,9 +983,10 @@ export class View {
       this.v.set(x, groundY(x, s) - 0.04, s);
       this.q.setFromAxisAngle(UP, this.layout.yaw * 0.8);
       this.m.compose(this.v, this.q, this.sc.setScalar(gate ? 0.95 : 0.7));
-      this.m.toArray(this.zoneFlags.instanceMatrix.array, i * 16);
+      this.m.toArray(this.zoneFlags.all, i * 16);
+      this.zoneFlags.all[i * 16 + 3] = 2; // orange
     }
-    this.zoneFlags.instanceMatrix.needsUpdate = true;
+    this.zoneFlags.isChanged = true;
   }
 
   /** Snowballs roll and the snowcat drives, each along the path the rules gave it. */
@@ -999,9 +1049,9 @@ export class View {
 
   private rebuildDecor(hasRamps = true) {
     this.decorNext = Math.floor((this.focus.z - this.behind) / DECOR_ROW);
-    for (const m of this.beside) {
-      (m.instanceMatrix.array as Float32Array).fill(0);
-      m.instanceMatrix.needsUpdate = true;
+    for (const herd of this.beside) {
+      herd.all.fill(0);
+      herd.isChanged = true;
     }
     this.people.length = 0;
     for (const c of [...this.chimneys, ...this.windows, ...this.lanterns]) c.z = -1e4;
@@ -1018,23 +1068,23 @@ export class View {
     if (!all && this.decorNext >= last) return;
     while (this.decorNext < last) this.decorRow(this.decorNext++);
     this.seatPeople();
-    for (const m of this.beside) m.instanceMatrix.needsUpdate = true;
+    for (const herd of this.beside) herd.isChanged = true;
   }
 
   /** Only those still around are drawn. */
   private seatPeople() {
     const from = this.focus.z - this.behind - 6, { crowd } = this;
     this.people = this.people.filter((at) => at[14] > from).slice(-CROWD);
-    this.people.forEach((at, i) => (crowd.instanceMatrix.array as Float32Array).set(at, i * 16));
-    crowd.count = (crowd.userData.shade as InstancedMesh).count = this.people.length;
-    crowd.instanceMatrix.needsUpdate = true;
+    this.people.forEach((at, i) => crowd.all.set(at, i * 16));
+    crowd.total = this.people.length;
+    crowd.isChanged = true;
   }
 
   /** Metres of scenery kept uphill of the middle of the picture. */
   private get behind() { return this.frame ? 58 : DECOR_BEHIND; }
 
   private get beside() {
-    return [this.decorTrees, this.decorFlags, ...this.cabins, this.yards, this.crowd, this.posts, this.archPosts, this.stands];
+    return [this.trees, this.decorFlags, ...this.cabins, this.yards, this.crowd, this.posts, this.archPosts, this.stands];
   }
 
   private bankY(off: number) {
@@ -1049,12 +1099,12 @@ export class View {
     const nearSide = this.layout.yaw > 0 ? 1 : -1;
     const { slots } = this.layout;
     const s = row * DECOR_ROW;
-    const put = (mesh: InstancedMesh, at: number, off: number, z: number, scale: number, turn: number) => {
+    const put = (herd: Herd, at: number, off: number, z: number, scale: number, turn: number) => {
       const x = centerX(z) + off;
       this.v.set(x, groundY(x, z) + this.bankY(off) - 0.05, z);
       this.q.setFromAxisAngle(UP, turn);
       this.m.compose(this.v, this.q, this.sc.setScalar(scale));
-      this.m.toArray(mesh.instanceMatrix.array, at * 16);
+      this.m.toArray(herd.all, at * 16);
     };
     const marks = this.marks(row, s, nearSide, put, r);
 
@@ -1073,8 +1123,8 @@ export class View {
       const front = off - side * 2.9, from = z - 3.1, to = z + 3.1;
       const corners: [number, number, number, number][] = [[front, from, front, from + 2.05], [front, from + 4.15, front, to], [front, from, front + side * 1.9, from], [front, to, front + side * 1.9, to]];
       corners.forEach(([a, z0, b, z1], n) => {
-        if (size) this.between(centerX(z0) + a, z0, centerX(z1) + b, z1, this.bankY(a), this.bankY(b)).toArray(this.yards.instanceMatrix.array, (k * 4 + n) * 16);
-        else this.yards.instanceMatrix.array.fill(0, (k * 4 + n) * 16, (k * 4 + n + 1) * 16);
+        if (size) this.between(centerX(z0) + a, z0, centerX(z1) + b, z1, this.bankY(a), this.bankY(b)).toArray(this.yards.all, (k * 4 + n) * 16);
+        else this.yards.all.fill(0, (k * 4 + n) * 16, (k * 4 + n + 1) * 16);
       });
     });
     const isVillage = Math.abs(s - village) < 24;
@@ -1104,17 +1154,14 @@ export class View {
         if (!near && !this.layout.tall && ((row > -10 && row < -1 && k < 4) || (row > 0 && row < 8 && k < 5))) size = 0;
         const z = s + (r() - 0.5) * DECOR_ROW;
         if (z < 20 && this.lift.isUnder(off, z)) size = 0;
-        put(this.decorTrees, at, off, z, size, r() * 6.28);
+        put(this.trees, at, off, z, size, r() * 6.28);
       }
       // Turned to the camera, so the fabric always shows its full face.
       const flagAt = i * 2 + (side < 0 ? 0 : 1);
       put(this.decorFlags, flagAt, side * FLAG_OFF, s, hasFlag(row) ? 1 : 0, this.layout.yaw * 0.8);
-      this.flagTint.setX(flagAt, this.flagsUntil(row) % 2);
+      this.decorFlags.all[flagAt * 16 + 3] = this.flagsUntil(row) % 2; // red or blue
     }
-    this.flagTint.needsUpdate = true;
-    const trees = DECOR_ROWS * slots * 2;
-    this.decorTrees.count = trees;
-    this.decorTrees.userData.shade.count = trees;
+    this.trees.total = DECOR_ROWS * slots * 2;
   }
 
   /** The middle of the nearest village. */
@@ -1153,7 +1200,7 @@ export class View {
    */
   private marks(
     row: number, s: number, near: number,
-    put: (mesh: InstancedMesh, at: number, off: number, z: number, scale: number, turn: number) => void, r: () => number,
+    put: (herd: Herd, at: number, off: number, z: number, scale: number, turn: number) => void, r: () => number,
   ) {
     if (row < 1) return 0;
     const face = this.layout.yaw;
@@ -1604,6 +1651,20 @@ export class View {
     if (cliff !== this.cliff) this.placeCliff(cliff);
     if (frame) this.thinTrees(frame.poses, sy, cy, sp / cp, realDt);
     this.fillDecor();
+    // A shadow reaches this far across the picture and up it, for every metre of height.
+    const sun = u.uSunDir.value, shX = -sun.x / sun.y, shZ = -sun.z / sun.y;
+    const shAcross = shX * cy - shZ * sy, shUp = -SLOPE * shZ * cp - (shX * sy + shZ * cy) * sp, { focus } = this;
+    // The hill bends down whatever is behind it, so what is over the picture may come into it.
+    const top = hill.isOn ? Infinity : cam.top;
+    const sight: Sight = {
+      sees(x, y, z, reach, height) {
+        const dx = x - focus.x, dz = z - focus.z, across = dx * cy - dz * sy, up = (y - focus.y) * cp - (dx * sy + dz * cy) * sp;
+        const r = reach + 1.2, side = shAcross * height, rise = shUp * height;
+        return across + r + Math.max(0, side) > cam.left && across - r + Math.min(0, side) < cam.right
+          && up + r + Math.max(0, rise) > cam.bottom && up - r + Math.min(0, rise) < top;
+      },
+    };
+    for (const herd of [...this.packs, ...this.beside, this.zoneFlags]) herd.show(sight);
     this.lightAir(p, sy, cy, sp, cp);
     if (this.veil.visible) {
       this.renderer.setRenderTarget(this.air);

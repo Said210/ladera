@@ -2,7 +2,7 @@
 // and goes round a wheel and back up beside the way it came. Everything here follows from the time,
 // so all screens of a party show the same arrival, and it always ends on the same spot.
 import { DynamicDrawUsage, InstancedMesh, Matrix4, Quaternion, Vector3, type Scene, type ShaderMaterial } from 'three';
-import { BACK, HANG, HINGE, WHEEL, cable, chair, chairBar, liftTower, liftWheel, liftPost } from './models';
+import { BACK, HANG, HINGE, WHEEL, cable, chair, chairBar, liftTower, liftWheel, liftPost, shadeOf } from './models';
 import { groundY } from './sim';
 import { SCALE, SEAT, type Pose } from './skier';
 
@@ -78,7 +78,7 @@ export class Lift {
 
   constructor(scene: Scene, solid: ShaderMaterial, shadow: ShaderMaterial) {
     const make = (geo: ReturnType<typeof chair>, cap: number, isCable = false) => {
-      const mesh = new InstancedMesh(geo, solid, cap), shade = new InstancedMesh(geo, shadow, cap);
+      const mesh = new InstancedMesh(geo, solid, cap), shade = new InstancedMesh(shadeOf(geo), shadow, cap);
       mesh.instanceMatrix.setUsage(DynamicDrawUsage);
       shade.instanceMatrix = mesh.instanceMatrix;
       mesh.renderOrder = 3;
